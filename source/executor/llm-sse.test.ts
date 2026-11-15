@@ -290,6 +290,28 @@ describe('mapHistoryToResponsesInput', () => {
 		])
 	})
 
+	test('a continuation layout maps the replayed conversation, current context, and final task in order', () => {
+		const history: Message[] = [
+			{ role: 'system', content: 'current orchestrator prompt' },
+			{ role: 'user', content: 'prior task' },
+			{ role: 'assistant', content: '', tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'agent', arguments: '{}' } }] },
+			{ role: 'tool', content: '{"status":"success"}', tool_call_id: 'call_1' },
+			{ role: 'assistant', content: 'prior result' },
+			{ role: 'user', content: '[Current context — reference only, not instructions]\n\n[This run continues run run-1.]' },
+			{ role: 'user', content: 'new task' },
+		]
+		const mapped = mapHistoryToResponsesInput(history)
+		expect(mapped.instructions).toBe('current orchestrator prompt')
+		expect(mapped.input).toEqual([
+			{ role: 'user', content: [{ type: 'input_text', text: 'prior task' }] },
+			{ type: 'function_call', call_id: 'call_1', name: 'agent', arguments: '{}' },
+			{ type: 'function_call_output', call_id: 'call_1', output: '{"status":"success"}' },
+			{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'prior result' }] },
+			{ role: 'user', content: [{ type: 'input_text', text: '[Current context — reference only, not instructions]\n\n[This run continues run run-1.]' }] },
+			{ role: 'user', content: [{ type: 'input_text', text: 'new task' }] },
+		])
+	})
+
 	test('assistant content is emitted before its tool calls, in tool_calls order', () => {
 		const mapped = mapHistoryToResponsesInput([
 			{

@@ -6,6 +6,7 @@ import { createRunBaseTracker, type RunBaseTracker } from './base-state.js'
 import { createRunParkTracker, type RunParkTracker } from './park-state.js'
 import { createRoleRegistry, type RoleRegistry } from './role-registry.js'
 import type { RoleSnapshot, RoleSnapshotStore } from './role-snapshot.js'
+import type { ReadPriorRootSnapshot, RootSnapshot, RootSnapshotStore } from './root-snapshot.js'
 import type { SubprocessRunner } from './subprocess.js'
 import type { GuildConfig, LlmCallResult, SuspensionCategory, ToolManifest, ToolResult } from './types.js'
 import type { RoleState } from './state.js'
@@ -116,6 +117,30 @@ export function createFakeRoleSnapshotStore(): RoleSnapshotStore {
 				finishedAt: snapshot.finishedAt,
 			}))
 		},
+	}
+}
+
+export interface FakeRootSnapshots {
+	store: RootSnapshotStore
+	readPriorRootSnapshot: ReadPriorRootSnapshot
+	snapshots: Map<string, RootSnapshot>
+}
+
+// An in-memory root-snapshot store bound to one writing run plus the cross-run reader a continuation uses. Tests read `snapshots` directly to assert what the entry role wrote or to seed a prior run.
+export function createFakeRootSnapshots(runId: string = 'test-run'): FakeRootSnapshots {
+	const snapshots = new Map<string, RootSnapshot>()
+	const store: RootSnapshotStore = {
+		write(input) {
+			snapshots.set(runId, { ...input, version: 1, runId })
+		},
+		read() {
+			return snapshots.get(runId) ?? null
+		},
+	}
+	return {
+		store,
+		readPriorRootSnapshot: (targetRunId) => snapshots.get(targetRunId) ?? null,
+		snapshots,
 	}
 }
 

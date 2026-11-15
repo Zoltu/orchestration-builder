@@ -665,28 +665,31 @@ export interface BriefingInput {
 	queuedAt: string
 	items: QueueItem[]
 	runs: RunListEntry[]
-	// The run this dispatch continues, when any: its outcome is already carried as the new run's reference turns, so repeating it in the completed-run list would duplicate the prior task and summary.
+	// The run this dispatch continues, when any: its outcome is already carried as the new run's replayed prior conversation (or its fallback turns), so repeating it in the completed-run list would duplicate the prior task and summary.
 	excludeRunId?: string
 	// Present when the item is resuming from needs_input: the recorded question and the operator's answer.
 	question?: string
 	answer?: string
 }
 
-// Assembles the interim briefing lines (docs/queueing.md "The interim briefing"): when the item was queued; one line per run completed since then, each carrying the full run id so the stale-task fast path can cite a real one; the queue items cancelled meanwhile; the question and answer on a needs_input resume; and the standing instruction that the workspace may have changed. The first line's bracket marks the block as platform-provided context.
+// Assembles the interim briefing lines (docs/queueing.md "The interim briefing"): when the item was queued; one line per run completed since then, each carrying the full run id so the stale-task fast path can cite a real one; the queue items cancelled meanwhile; the question and answer on a needs_input resume; and the standing instruction that the workspace may have changed. The first line's bracket marks the block as platform-provided context. An empty briefing means there is nothing to report, so it returns no lines at all rather than a header with no events.
 export function assembleBriefingLines(input: BriefingInput): string[] {
-	const lines = ['[Queued-task briefing — what happened while this task waited in the queue.]', `Queued at ${input.queuedAt}.`]
 	const completed = input.runs
 		.filter((run) => run.runId !== input.excludeRunId && run.status !== 'running' && run.status !== 'unknown' && run.endTime !== null && run.endTime > input.queuedAt)
 		.slice()
 		.sort((a, b) => (a.endTime ?? '').localeCompare(b.endTime ?? ''))
 	const summarized = completed.slice(-MAX_BRIEFING_RUN_LINES)
+	const cancelled = input.items.filter((item) => item.status === 'cancelled' && item.settledAt !== undefined && item.settledAt > input.queuedAt)
+	const hasQuestion = input.question !== undefined
+	const hasAnswer = input.answer !== undefined
+	if (summarized.length === 0 && cancelled.length === 0 && !hasQuestion && !hasAnswer) return []
+	const lines = ['[Queued-task briefing — what happened while this task waited in the queue.]', `Queued at ${input.queuedAt}.`]
 	if (summarized.length > 0) {
 		lines.push('Runs completed meanwhile:')
 		for (const run of summarized) {
 			lines.push(`- ${run.runId}: ${run.summary ?? run.task ?? '(no summary)'}`)
 		}
 	}
-	const cancelled = input.items.filter((item) => item.status === 'cancelled' && item.settledAt !== undefined && item.settledAt > input.queuedAt)
 	if (cancelled.length > 0) {
 		lines.push('Queue items cancelled meanwhile:')
 		for (const item of cancelled) {

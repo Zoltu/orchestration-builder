@@ -1583,10 +1583,26 @@ describe('createTaskQueue onRunSettled', () => {
 })
 
 describe('createTaskQueue briefing', () => {
-	test('always opens with the platform marker and the queued-at line, and ends with the standing instruction', async () => {
+	test('returns no lines when nothing happened while the item waited', async () => {
 		const store = fakeQueueStore([waitingItem()])
 		const submit = fakeSubmit([{ ok: true, runId: 'run-20260101-010000' }])
 		const { tick } = queueOver(store, submit)
+
+		await tick()
+
+		const briefing = submit.calls[0]?.continuation?.briefing ?? []
+		expect(briefing).toEqual([])
+	})
+
+	test('when there is something to report it opens with the platform marker and the queued-at line, and ends with the standing instruction', async () => {
+		const store = fakeQueueStore([waitingItem()])
+		const submit = fakeSubmit([{ ok: true, runId: 'run-20260101-010000' }])
+		const runList = fakeRunList()
+		runList.runs.push({ runId: 'run-20260101-003000', task: 'add a footer', status: 'success', endTime: '2026-01-01T00:30:00.000Z', summary: 'added a footer' })
+		const { tick } = queueOver(store, submit, {
+			metas: {},
+			runList: runList,
+		})
 
 		await tick()
 
@@ -1647,7 +1663,7 @@ describe('createTaskQueue briefing', () => {
 		expect(briefing).toContain('The operator answered: postgres')
 	})
 
-	test('excludes the continued run from the completed-run briefing while carrying its result as reference turns', async () => {
+	test('excludes the continued run from the completed-run briefing while carrying its outcome for the fallback turns', async () => {
 		const priorResult = { status: 'error' as const, summary: 'prior failed', artifacts: ['out.txt'] }
 		const store = fakeQueueStore([waitingItem({ continuesFrom: 'run-20260101-010000', question: 'which database?', answer: 'postgres' })])
 		const submit = fakeSubmit([{ ok: true, runId: 'run-20260101-040000' }])
@@ -1675,7 +1691,7 @@ describe('createTaskQueue briefing', () => {
 		expect(briefing).toContain('The operator answered: postgres')
 	})
 
-	test('keeps the continued run in the briefing when a degraded prior meta carries no reference turns', async () => {
+	test('keeps the continued run in the briefing when a degraded prior meta carries no replayable outcome', async () => {
 		const store = fakeQueueStore([waitingItem({ continuesFrom: 'run-20260101-010000', question: 'which database?', answer: 'postgres' })])
 		const submit = fakeSubmit([{ ok: true, runId: 'run-20260101-040000' }])
 		const runList = fakeRunList()

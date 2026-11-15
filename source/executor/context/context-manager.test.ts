@@ -341,7 +341,7 @@ describe('context handler interlude', () => {
 		expect(resolved?.payload).toMatchObject({ trigger: 'context_budget_exceeded', handler: 'context_manager', target: 'main-0-1', action: 'failed', handlerStatus: 'error' })
 	})
 
-	test('the naive backstop preserves a four-message continuation prefix and starts dropping at index four', async () => {
+	test('the naive backstop preserves the explicit protected prefix and starts dropping after it', async () => {
 		const context = contextFor(1000, 0, undefined, 'context_manager')
 		const manager = createContextManager(context, {
 			appendLog: () => {},

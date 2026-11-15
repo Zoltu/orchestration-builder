@@ -1,8 +1,9 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import type { RunCheckpoint } from './checkpoint.js'
-import { classifyVersion, ROLE_SNAPSHOT_FORMAT_VERSION, RUN_MANIFEST_VERSION, SETTINGS_FORMAT_VERSION, type VersionStatus } from './orchestration-version.js'
+import { classifyVersion, ROLE_SNAPSHOT_FORMAT_VERSION, ROOT_SNAPSHOT_FORMAT_VERSION, RUN_MANIFEST_VERSION, SETTINGS_FORMAT_VERSION, type VersionStatus } from './orchestration-version.js'
 import { isRoleSnapshot, type RoleSnapshot, type RoleSnapshotInput, type RoleSnapshotStore, type RoleSnapshotSummary } from './role-snapshot.js'
+import { isRootSnapshot, type ReadPriorRootSnapshot, type RootSnapshot, type RootSnapshotInput, type RootSnapshotStore } from './root-snapshot.js'
 import { isProjectSettings, safeJsonParse } from './validation.js'
 import { planTailRead, trimTailText } from '../run-log/tail.js'
 import { isPauseIntent, PAUSE_REQUEST_FILE_NAME, PAUSE_REQUEST_FORMAT_VERSION, type PauseIntent } from './operator-pause.js'
@@ -181,6 +182,41 @@ export function createRoleSnapshotStore(runId: string, baseDir: string): RoleSna
 			return summaries
 		},
 	}
+}
+
+export const ROOT_SNAPSHOT_FILE_NAME = 'root.json'
+
+// The single conversation a continuation replays, written by the entry role at a terminal. Missing, malformed, and unsupported files all read as absent because the snapshot is only an aid to the next continuation; the run itself must never fail over it.
+export function createRootSnapshotStore(runId: string, baseDir: string): RootSnapshotStore {
+	const runDir = path.resolve(baseDir, runId)
+	const snapshotPath = path.resolve(runDir, ROOT_SNAPSHOT_FILE_NAME)
+
+	function read(): RootSnapshot | null {
+		if (!isCurrentRunFormat(baseDir, runId)) return null
+		if (!fs.existsSync(snapshotPath)) return null
+		let text: string
+		try {
+			text = fs.readFileSync(snapshotPath, 'utf8')
+		} catch {
+			return null
+		}
+		const parsed = safeJsonParse(text)
+		if (!parsed.ok) return null
+		return isRootSnapshot(parsed.value) ? parsed.value : null
+	}
+
+	return {
+		write(input: RootSnapshotInput) {
+			fs.mkdirSync(runDir, { recursive: true })
+			const snapshot: RootSnapshot = { ...input, version: ROOT_SNAPSHOT_FORMAT_VERSION, runId }
+			writeFileAtomically(snapshotPath, JSON.stringify(snapshot))
+		},
+		read,
+	}
+}
+
+export function createReadPriorRootSnapshot(baseDir: string): ReadPriorRootSnapshot {
+	return (runId: string) => createRootSnapshotStore(runId, baseDir).read()
 }
 
 export function createReadRunCheckpointById(baseDir: string): ReadRunCheckpointById {

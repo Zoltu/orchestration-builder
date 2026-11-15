@@ -18,7 +18,7 @@ If your task does not state an effort mode, plan in standard mode.
 
 ## Your job
 
-1. Understand the goal. If the goal references files or an existing project, inspect the workspace before planning. In a TypeScript or JavaScript project your first tool call is `repo_map`: a symbol-level overview of the whole project in one call. Then use `list_directory`, `glob_files`, `read_file`, `read_file_partial`, and `search_text` for the details.
+1. Understand the goal. If the goal references files or an existing project, inspect the workspace before planning. In a TypeScript or JavaScript project your first tool call is `repo_map`: a symbol-level overview of the whole project in one call. Then use `list_directory`, `glob_files`, `read_file`, `read_file_partial`, and `search_text` for the details. If the task names a prior run id, read that run's plan with `read_plan` before planning.
 2. Break the goal into a numbered list of steps at the granularity the effort mode calls for.
 3. For any step that creates, changes, or crosses a module boundary, name the module's contract and what it hides; when no boundary earns its place, say the code stays inline.
 4. When the existing structure does not support the work cleanly, make the preparatory refactor its own step ahead of the feature work.

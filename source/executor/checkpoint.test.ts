@@ -74,7 +74,7 @@ function parkedCheckpoint(): RunCheckpoint {
 
 function sampleCheckpoint(): RunCheckpoint {
 	return {
-		version: 2,
+		version: 3,
 		runId: 'run-1',
 		startTime: '2026-01-01T00:00:00.000Z',
 		registryCounter: 2,
@@ -196,7 +196,8 @@ describe('isRunCheckpoint', () => {
 		expect(isRunCheckpoint(null)).toBe(false)
 		expect(isRunCheckpoint('checkpoint')).toBe(false)
 		expect(isRunCheckpoint({ ...sampleCheckpoint(), version: 1 })).toBe(false)
-		expect(isRunCheckpoint({ ...sampleCheckpoint(), version: 3 })).toBe(false)
+		expect(isRunCheckpoint({ ...sampleCheckpoint(), version: 2 })).toBe(false)
+		expect(isRunCheckpoint({ ...sampleCheckpoint(), version: 4 })).toBe(false)
 		expect(isRunCheckpoint({ ...sampleCheckpoint(), version: 0 })).toBe(false)
 		expect(isRunCheckpoint({ ...sampleCheckpoint(), version: 1.5 })).toBe(false)
 		expect(isRunCheckpoint({ ...sampleCheckpoint(), frames: [] })).toBe(false)
@@ -224,8 +225,8 @@ describe('isRunCheckpoint', () => {
 		expect(isRunCheckpoint(withLeafHistory([{ role: 'ghost', content: 'boo' }]))).toBe(false)
 	})
 
-	test('requires the protection prefix and validates it against the history shape', () => {
-		const withRootRoleState = (overrides: { history?: Message[]; protectedPrefixLength?: unknown }) => {
+	test('requires an arbitrary protection prefix within the history length', () => {
+		const withRootRoleState = (overrides: { history?: Message[]; protectedPrefixLength?: unknown; contextMessageIndex?: unknown }) => {
 			const checkpoint = sampleCheckpoint()
 			return {
 				...checkpoint,
@@ -246,28 +247,39 @@ describe('isRunCheckpoint', () => {
 		expect(isRunCheckpoint(missingPrefix)).toBe(false)
 		expect(isRunCheckpoint(withRootRoleState({ history: defaultHistory, protectedPrefixLength: 2 }))).toBe(true)
 		expect(isRunCheckpoint(withRootRoleState({ history: continuationHistory, protectedPrefixLength: 4 }))).toBe(true)
-		expect(isRunCheckpoint(withRootRoleState({ history: continuationHistory, protectedPrefixLength: 3 }))).toBe(false)
+		expect(isRunCheckpoint(withRootRoleState({ history: continuationHistory, protectedPrefixLength: 3 }))).toBe(true)
 		expect(isRunCheckpoint(withRootRoleState({ history: continuationHistory, protectedPrefixLength: 5 }))).toBe(false)
 		expect(isRunCheckpoint(withRootRoleState({ history: defaultHistory, protectedPrefixLength: 0 }))).toBe(false)
-		expect(isRunCheckpoint(withRootRoleState({ history: defaultHistory, protectedPrefixLength: 1 }))).toBe(false)
+		expect(isRunCheckpoint(withRootRoleState({ history: defaultHistory, protectedPrefixLength: 1 }))).toBe(true)
 		expect(isRunCheckpoint(withRootRoleState({ history: defaultHistory, protectedPrefixLength: 2.5 }))).toBe(false)
 		expect(isRunCheckpoint(withRootRoleState({ history: defaultHistory, protectedPrefixLength: '2' }))).toBe(false)
 		expect(isRunCheckpoint(withRootRoleState({ history: [{ role: 'user', content: 'task' }, { role: 'system', content: 'sys' }], protectedPrefixLength: 2 }))).toBe(false)
-		// Prefix 4 requires the continuation shape: the default two-message history, an empty synthesized assistant turn the wire mapping would drop, and a tool-call result turn all fail.
 		expect(isRunCheckpoint(withRootRoleState({ history: defaultHistory, protectedPrefixLength: 4 }))).toBe(false)
-		expect(isRunCheckpoint(withRootRoleState({
-			history: continuationHistory.map((message, index) => (index === 2 ? { ...message, content: '' } : message)),
-			protectedPrefixLength: 4,
-		}))).toBe(false)
-		expect(isRunCheckpoint(withRootRoleState({
-			history: [
-				{ role: 'system', content: 'sys' },
-				{ role: 'user', content: 'prior task' },
-				{ role: 'assistant', content: 'prior result', tool_calls: [agentToolCall()] },
-				{ role: 'user', content: 'current task' },
-			],
-			protectedPrefixLength: 4,
-		}))).toBe(false)
+	})
+
+	test('validates the optional context message index against the history and the protected prefix', () => {
+		const withRootRoleState = (overrides: { history?: Message[]; protectedPrefixLength?: unknown; contextMessageIndex?: unknown }) => {
+			const checkpoint = sampleCheckpoint()
+			return {
+				...checkpoint,
+				frames: checkpoint.frames.map((frame, index) => (index === 0 ? { ...frame, roleState: { ...frame.roleState, ...overrides } } : frame)),
+			}
+		}
+		const history: Message[] = [
+			{ role: 'system', content: 'sys' },
+			{ role: 'user', content: 'current context' },
+			{ role: 'user', content: 'task' },
+		]
+		expect(isRunCheckpoint(withRootRoleState({ history, protectedPrefixLength: 2, contextMessageIndex: 1 }))).toBe(true)
+		expect(isRunCheckpoint(withRootRoleState({ history, contextMessageIndex: undefined }))).toBe(true)
+		expect(isRunCheckpoint(withRootRoleState({ history, protectedPrefixLength: 3, contextMessageIndex: 2 }))).toBe(true)
+		expect(isRunCheckpoint(withRootRoleState({ history, protectedPrefixLength: 2, contextMessageIndex: 2 }))).toBe(false)
+		expect(isRunCheckpoint(withRootRoleState({ history, contextMessageIndex: 0 }))).toBe(false)
+		expect(isRunCheckpoint(withRootRoleState({ history, contextMessageIndex: 3 }))).toBe(false)
+		expect(isRunCheckpoint(withRootRoleState({ history, contextMessageIndex: -1 }))).toBe(false)
+		expect(isRunCheckpoint(withRootRoleState({ history, contextMessageIndex: 1.5 }))).toBe(false)
+		expect(isRunCheckpoint(withRootRoleState({ history, contextMessageIndex: '1' }))).toBe(false)
+		expect(isRunCheckpoint(withRootRoleState({ history: [{ role: 'system', content: 'sys' }, { role: 'assistant', content: 'not user' }, { role: 'user', content: 'task' }], contextMessageIndex: 1 }))).toBe(false)
 	})
 
 	test('accepts an operator pause only when it is valid, alone, and the leaf has no pending invocation', () => {

@@ -48,7 +48,7 @@ function terminalMeta(runId: string): RunMeta {
 
 function checkpointFor(runId: string, startTime: string): RunCheckpoint {
 	return {
-		version: 2,
+		version: 3,
 		runId,
 		startTime,
 		registryCounter: 1,
@@ -828,7 +828,7 @@ describe('reconcileRunsOnStartup', () => {
 			const harness = makeHarness({
 				'run-1': {
 					metaText: JSON.stringify(runningMeta('run-1', '2026-01-01T00:00:00.000Z')),
-					checkpointText: '{"version":2,"runId":"run-1","frames":',
+					checkpointText: '{"version":3,"runId":"run-1","frames":',
 					format: testCase.format,
 				},
 			})
@@ -855,7 +855,7 @@ describe('reconcileRunsOnStartup', () => {
 			'run-1': {
 				metaText: JSON.stringify(existingMeta),
 				// Corrupt on purpose: an unsupported run must be classified before the checkpoint is parsed.
-				checkpointText: '{"version":2,"runId":"run-1","frames":',
+				checkpointText: '{"version":3,"runId":"run-1","frames":',
 				format: 'old',
 			},
 		})

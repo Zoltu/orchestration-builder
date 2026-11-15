@@ -24,7 +24,7 @@ function sampleMeta(runId: string): RunMeta {
 
 function parkedCheckpointFor(runId: string): RunCheckpoint {
 	return {
-		version: 2,
+		version: 3,
 		runId,
 		startTime: '2026-01-01T00:00:00.000Z',
 		registryCounter: 1,
@@ -257,7 +257,7 @@ describe('createRunSubmission', () => {
 			},
 			releaseSuspension: () => {},
 		}
-		const checkpoint: RunCheckpoint = { version: 2, runId: 'run-1', startTime: '2026-01-01T00:00:00.000Z', registryCounter: 1, frames: [{ roleId: 'main-0-1', roleName: 'main', depth: 0, task: 'do it', roleState: { protectedPrefixLength: 2, history: [{ role: 'system', content: 'prompt' }, { role: 'user', content: 'do it' }], lastPromptTokens: 0, recentCompactionPromptTokens: [], recentToolCalls: [], toolCallCount: 0, generatedTokens: 0, contextExceededAttempts: 0, loopCheckToolCallWatermark: 0, loopCheckTokenWatermark: 0 } }] }
+		const checkpoint: RunCheckpoint = { version: 3, runId: 'run-1', startTime: '2026-01-01T00:00:00.000Z', registryCounter: 1, frames: [{ roleId: 'main-0-1', roleName: 'main', depth: 0, task: 'do it', roleState: { protectedPrefixLength: 2, history: [{ role: 'system', content: 'prompt' }, { role: 'user', content: 'do it' }], lastPromptTokens: 0, recentCompactionPromptTokens: [], recentToolCalls: [], toolCallCount: 0, generatedTokens: 0, contextExceededAttempts: 0, loopCheckToolCallWatermark: 0, loopCheckTokenWatermark: 0 } }] }
 		const submission = createRunSubmission({
 			notifyStateChanged: notifyNothing,
 			providerSuspension,
@@ -485,7 +485,7 @@ describe('createRunSubmission', () => {
 describe('createRunSubmission resume', () => {
 	function sampleCheckpoint(runId: string): RunCheckpoint {
 		return {
-			version: 2,
+			version: 3,
 			runId,
 			startTime: '2026-01-01T00:00:00.000Z',
 			registryCounter: 1,
@@ -644,7 +644,7 @@ describe('createRunSubmission resume', () => {
 describe('createRunSubmission settlement hook', () => {
 	function resumeCheckpoint(runId: string): RunCheckpoint {
 		return {
-			version: 2,
+			version: 3,
 			runId,
 			startTime: '2026-01-01T00:00:00.000Z',
 			registryCounter: 1,
@@ -1111,7 +1111,7 @@ describe('createRunSubmission involvement resolution', () => {
 describe('createResumeErroredOrSuspendedRun', () => {
 	function sampleCheckpoint(runId: string): RunCheckpoint {
 		return {
-			version: 2,
+			version: 3,
 			runId,
 			startTime: '2026-01-01T00:00:00.000Z',
 			registryCounter: 1,
@@ -2095,7 +2095,7 @@ describe('createTerminatePausedRun', () => {
 describe('createRunSubmission state invalidation', () => {
 	function checkpointFor(runId: string): RunCheckpoint {
 		return {
-			version: 2,
+			version: 3,
 			runId,
 			startTime: '2026-01-01T00:00:00.000Z',
 			registryCounter: 1,

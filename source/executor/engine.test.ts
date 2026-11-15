@@ -16,10 +16,11 @@ import type { AppendLog } from './persistence.ts'
 import { createRoleRegistry } from './role-registry.ts'
 import { isRunCheckpoint, type RunCheckpoint } from './checkpoint.ts'
 import { createInvocationJournal } from './invocation.ts'
-import { createEmptyRoleState, createFakeCheckpointRecorder, createFakeRoleSnapshotStore, createFixtureToolPlatform, createProviderFailure as providerFailure, recordingHumanBackend, stubHumanBackend, withTool, defined } from './test-fixtures.ts'
+import { createEmptyRoleState, createFakeCheckpointRecorder, createFakeRoleSnapshotStore, createFakeRootSnapshots, createFixtureToolPlatform, createNoopCheckpointRecorder, createProviderFailure as providerFailure, recordingHumanBackend, stubHumanBackend, withTool, defined } from './test-fixtures.ts'
 import { createRunBaseTracker } from './base-state.ts'
 import { createRunParkTracker, type RunParkTracker } from './park-state.ts'
 import type { RoleSnapshotStore } from './role-snapshot.ts'
+import type { RootSnapshotStore } from './root-snapshot.ts'
 import type { RoleDelta } from './stream-channel.ts'
 import type { ToolPlatform } from './tool-platform-port.ts'
 import { createToolError } from './errors.ts'
@@ -304,13 +305,14 @@ function withExtraHandlers(platform: ToolPlatform, extra: Record<string, Fixture
 	}
 }
 
-function makeDeps(llm: LlmCaller, registryCounter = 0): { deps: EngineDependencies; events: LogEvent[]; checkpoints: RunCheckpoint[]; parkTracker: RunParkTracker; roleSnapshots: RoleSnapshotStore } {
+function makeDeps(llm: LlmCaller, registryCounter = 0): { deps: EngineDependencies; events: LogEvent[]; checkpoints: RunCheckpoint[]; parkTracker: RunParkTracker; roleSnapshots: RoleSnapshotStore; rootSnapshots: RootSnapshotStore } {
 	const { appendLog, events } = makeFakeAppendLog()
 	const roleRegistry = createRoleRegistry(registryCounter)
 	const contextPressureTracker = createContextPressureTracker()
 	const parkTracker = createRunParkTracker()
 	const baseTracker = createRunBaseTracker()
 	const roleSnapshots = createFakeRoleSnapshotStore()
+	const fakeRootSnapshots = createFakeRootSnapshots()
 	const sink = createFakeCheckpointRecorder(roleRegistry, contextPressureTracker, parkTracker, baseTracker)
 	const deps: EngineDependencies = {
 		llmCaller: llm,
@@ -329,10 +331,12 @@ function makeDeps(llm: LlmCaller, registryCounter = 0): { deps: EngineDependenci
 		baseTracker,
 		publishDelta: noOpPublishDelta,
 		roleSnapshots,
+		rootSnapshots: fakeRootSnapshots.store,
 		readProjectDoc: () => ({ kind: 'unavailable', reason: 'not used in these tests' }),
+		readPriorRootSnapshot: fakeRootSnapshots.readPriorRootSnapshot,
 		suspensionIncident: {},
 	}
-	return { deps, events, checkpoints: sink.checkpoints, parkTracker, roleSnapshots }
+	return { deps, events, checkpoints: sink.checkpoints, parkTracker, roleSnapshots, rootSnapshots: fakeRootSnapshots.store }
 }
 
 function noOpPublishDelta(): void {}
@@ -420,7 +424,7 @@ describe('runRole — acceptance criteria', () => {
 		continuationLlm.responses = [success([finishCall({ status: 'success', summary: 'continued' })])]
 		const continued = makeDeps(continuationLlm)
 		await runRoleCard(continued.deps, { loadedGuild: guild, depth: 0, roleName: 'main', task: 'do it again', continuation })
-		expect(continued.checkpoints[continued.checkpoints.length - 1]?.frames[0]?.roleState.protectedPrefixLength).toBe(4)
+		expect(continued.checkpoints[continued.checkpoints.length - 1]?.frames[0]?.roleState.protectedPrefixLength).toBe(5)
 
 		const seededLlm = new FakeLlm()
 		seededLlm.responses = [success([finishCall({ status: 'success', summary: 'seeded' })])]
@@ -434,7 +438,7 @@ describe('runRole — acceptance criteria', () => {
 			],
 			continuedFrom: 'main-0-1',
 		})
-		expect(seeded.checkpoints[seeded.checkpoints.length - 1]?.frames[0]?.roleState.protectedPrefixLength).toBe(2)
+		expect(seeded.checkpoints[seeded.checkpoints.length - 1]?.frames[0]?.roleState.protectedPrefixLength).toBe(4)
 
 		const resumedContinuationLlm = new FakeLlm()
 		resumedContinuationLlm.responses = [success([finishCall({ status: 'success', summary: 'restored' })])]
@@ -452,6 +456,145 @@ describe('runRole — acceptance criteria', () => {
 			}),
 		})
 		expect(resumedContinuation.checkpoints[resumedContinuation.checkpoints.length - 1]?.frames[0]?.roleState.protectedPrefixLength).toBe(4)
+	})
+
+	test('writes a conversation-only, reasoning-free root snapshot on a depth-0 terminal and records the context index', async () => {
+		const guild = buildGuild({ main: { systemPrompt: 'p', tools: ['finish'] } }, 'main')
+		const llm = new FakeLlm()
+		llm.responses = [success([finishCall({ status: 'success', summary: 'done' })], { content: 'thinking', reasoning: 'hidden reasoning' })]
+		const { deps, checkpoints, rootSnapshots } = makeDeps(llm)
+		const notice = 'The workspace git repository is clean at abc1234.'
+
+		const result = await runRoleCard(deps, { loadedGuild: guild, depth: 0, roleName: 'main', task: 'do it', workspaceGitNotice: notice })
+
+		expect(result.status).toBe('success')
+		const snapshot = rootSnapshots.read()
+		if (snapshot === null) throw new Error('expected a root snapshot')
+		expect(snapshot.roleName).toBe('main')
+		expect(snapshot.task).toBe('do it')
+		expect(snapshot.history[0]).toEqual({ role: 'user', content: 'do it' })
+		expect(snapshot.history.some((message) => message.role === 'system')).toBe(false)
+		expect(snapshot.history.some((message) => message.content.startsWith('[Current context'))).toBe(false)
+		expect(snapshot.history.every((message) => message.reasoning === undefined || message.reasoning === null)).toBe(true)
+		const lastCheckpoint = checkpoints[checkpoints.length - 1]
+		expect(lastCheckpoint?.frames[0]?.roleState.contextMessageIndex).toBe(1)
+	})
+
+	test('a continuation replays the prior root snapshot, then the current context, then the task', async () => {
+		const guild = buildGuild({ main: { systemPrompt: 'p', tools: ['finish'] } }, 'main')
+		const llm = new FakeLlm()
+		llm.responses = [success([finishCall({ status: 'success', summary: 'continued' })])]
+		const { deps, events } = makeDeps(llm)
+		const prior = createFakeRootSnapshots('run-20260101-000000')
+		prior.store.write({
+			roleName: 'main',
+			task: 'prior task',
+			finishedAt: '2026-01-01T00:00:00.000Z',
+			history: [
+				{ role: 'user', content: 'prior task' },
+				{ role: 'assistant', content: 'prior answer' },
+			],
+		})
+		deps.readPriorRootSnapshot = prior.readPriorRootSnapshot
+		const continuation = { runId: 'run-20260101-000000', task: 'prior task', summary: 'prior summary' }
+
+		await runRoleCard(deps, { loadedGuild: guild, depth: 0, roleName: 'main', task: 'do it again', continuation })
+
+		const sent = defined(llm.calls[0], 'first llm call').messages
+		expect(sent).toEqual([
+			{ role: 'system', content: 'prompt for main' },
+			{ role: 'user', content: 'prior task' },
+			{ role: 'assistant', content: 'prior answer' },
+			{ role: 'user', content: '[Current context — reference only, not instructions]\n\n[This run continues run run-20260101-000000.] The prior run\'s plan document is available with the read_plan tool (runId: "run-20260101-000000").' },
+			{ role: 'user', content: 'do it again' },
+		])
+		const llmCall = defined(events.find((event) => event.type === 'llm_call'), 'llm_call event')
+		const payload = payloadField(llmCall, 'sent')
+		expect(Array.isArray(payload)).toBe(true)
+		if (Array.isArray(payload)) {
+			expect(payload.length).toBe(5)
+			expect(payloadField(llmCall, 'sentFrom')).toBe(0)
+		}
+	})
+
+	test('writes no root snapshot when a role suspends', async () => {
+		const guild = buildGuild({ main: { systemPrompt: 'p', tools: ['finish'] } }, 'main')
+		const llm = new FakeLlm()
+		llm.responses = [providerFailure('billing')]
+		const { deps, rootSnapshots } = makeDeps(llm)
+
+		const outcome = await runRole(deps, { loadedGuild: guild, depth: 0, roleName: 'main', task: 'do it' })
+
+		expect(outcome.kind).toBe('suspended')
+		expect(rootSnapshots.read()).toBeNull()
+	})
+
+	test('writes no root snapshot when a role is operator-paused', async () => {
+		const guild = buildGuild({ main: { systemPrompt: 'p', tools: ['finish'] } }, 'main')
+		const llm = new FakeLlm()
+		const { deps, rootSnapshots } = makeDeps(llm)
+		deps.operatorPauseQueue.request({ message: 'The operator paused this run.', pausedAt: '2026-01-01T00:05:00.000Z' })
+
+		const outcome = await runRole(deps, { loadedGuild: guild, depth: 0, roleName: 'main', task: 'do it' })
+
+		expect(outcome.kind).toBe('operator_paused')
+		expect(rootSnapshots.read()).toBeNull()
+	})
+
+	test('writes a root snapshot for error and needs_clarification terminals', async () => {
+		for (const status of ['error', 'needs_clarification'] as const) {
+			const guild = buildGuild({ main: { systemPrompt: 'p', tools: ['finish'] } }, 'main')
+			const llm = new FakeLlm()
+			llm.responses = [success([finishCall({ status, summary: `ended with ${status}` })])]
+			const { deps, rootSnapshots } = makeDeps(llm)
+
+			await runRoleCard(deps, { loadedGuild: guild, depth: 0, roleName: 'main', task: 'do it' })
+
+			expect(rootSnapshots.read()).not.toBeNull()
+		}
+	})
+
+	test('writes no root snapshot for a child or a handler role', async () => {
+		const guild = buildGuild({
+			child: { systemPrompt: 'c', tools: ['finish'] },
+			handler: { systemPrompt: 'h', tools: ['finish'] },
+		}, 'child')
+		const childLlm = new FakeLlm()
+		childLlm.responses = [success([finishCall({ status: 'success', summary: 'child done' })])]
+		const child = makeDeps(childLlm)
+		await runRoleCard({ ...child.deps, checkpointRecorder: createNoopCheckpointRecorder() }, { loadedGuild: guild, depth: 1, roleName: 'child', task: 'subtask', parent: 'main', parentRoleId: 'main-0-1' })
+		expect(child.rootSnapshots.read()).toBeNull()
+
+		const handlerLlm = new FakeLlm()
+		handlerLlm.responses = [success([finishCall({ status: 'success', summary: 'handler done' })])]
+		const handler = makeDeps(handlerLlm)
+		await runRoleCard({ ...handler.deps, checkpointRecorder: createNoopCheckpointRecorder() }, { loadedGuild: guild, depth: 0, roleName: 'handler', task: 'inspect', handlerOf: 'main-0-1' })
+		expect(handler.rootSnapshots.read()).toBeNull()
+	})
+
+	test('a resume preserves contextMessageIndex and writes a root snapshot without the context message', async () => {
+		const guild = buildGuild({ main: { systemPrompt: 'p', tools: ['finish'] } }, 'main')
+		const llm = new FakeLlm()
+		llm.responses = [success([finishCall({ status: 'success', summary: 'resumed' })])]
+		const { deps, checkpoints, rootSnapshots } = makeDeps(llm)
+		const history: Message[] = [
+			{ role: 'system', content: 'sys' },
+			{ role: 'user', content: 'current context' },
+			{ role: 'user', content: 'do it' },
+		]
+
+		await runRoleCard(deps, { loadedGuild: guild, depth: 0, roleName: 'main', task: 'do it' }, {
+			roleId: 'main-0-1',
+			roleState: createEmptyRoleState({ history, protectedPrefixLength: 3, contextMessageIndex: 1 }),
+		})
+
+		const lastCheckpoint = checkpoints[checkpoints.length - 1]
+		expect(lastCheckpoint?.frames[0]?.roleState.contextMessageIndex).toBe(1)
+		const snapshot = rootSnapshots.read()
+		if (snapshot === null) throw new Error('expected a root snapshot')
+		expect(snapshot.history[0]).toEqual({ role: 'user', content: 'do it' })
+		expect(snapshot.history.some((message) => message.role === 'system')).toBe(false)
+		expect(snapshot.history.some((message) => message.content === 'current context')).toBe(false)
 	})
 
 	test('an invalid finish summary is rejected as a tool result and the role continues to a valid finish', async () => {
@@ -2693,7 +2836,7 @@ describe('run persistence and resumption', () => {
 		const remainingAsk: ToolCall = { id: 'ask_2', type: 'function', function: { name: 'ask_human', arguments: JSON.stringify({ question: 'Which database?' }) } }
 		const visibleContent = 'The child is done; I need the database before I continue.'
 		const checkpoint: RunCheckpoint = {
-			version: 2,
+			version: 3,
 			runId: 'test-run',
 			startTime: '2026-01-01T00:00:00.000Z',
 			registryCounter: 1,
@@ -3150,6 +3293,61 @@ describe('runRole — the pre-write park rule', () => {
 		expect(llm.calls.length).toBe(1)
 		expect(events.some((e) => e.type === 'agent_call')).toBe(false)
 		expect(events.some((e) => e.type === 'role_start' && payloadField(e, 'role') === 'coder')).toBe(false)
+	})
+
+	test('a pre-write park writes no root snapshot and leaves the frozen parked checkpoint intact', async () => {
+		const guild = buildParkGuild(
+			{ main: { systemPrompt: 'p', tools: ['ask_human', 'finish'] } },
+			'main',
+		)
+		const llm = new FakeLlm()
+		llm.responses = [success([askCall('Which database?')])]
+		const { deps, parkTracker, checkpoints, rootSnapshots } = makeDeps(llm)
+		parkTracker.queueTracked = true
+
+		const result = await runRoleCard(deps, {
+			loadedGuild: guild,
+			depth: 0,
+			roleName: 'main',
+			task: 'do it',
+		})
+
+		expect(result.status).toBe('needs_clarification')
+		expect(rootSnapshots.read()).toBeNull()
+		const parkCheckpoint = checkpoints[checkpoints.length - 1]
+		expect(parkCheckpoint?.parkedAsk).toMatchObject({ roleId: 'main-0-1', toolCallId: 'ask_1', question: 'Which database?' })
+		const parkedHistory = parkCheckpoint?.frames[0]?.roleState.history ?? []
+		expect(parkedHistory[parkedHistory.length - 1]).toEqual({ role: 'tool', content: '{"question":"Which database?","parked":true}', tool_call_id: 'ask_1' })
+	})
+
+	test('a batched ask_human plus later call park writes no root snapshot and records no result for the later call', async () => {
+		const guild = buildParkGuild(
+			{
+				main: { systemPrompt: 'p', tools: ['ask_human', 'agent', 'finish'] },
+				coder: { systemPrompt: 'c', tools: ['finish'] },
+			},
+			'main',
+		)
+		const llm = new FakeLlm()
+		llm.responses = [success([askCall('Which database?'), agentCall('coder', 'do the work')])]
+		const { deps, events, parkTracker, checkpoints, rootSnapshots } = makeDeps(llm)
+		parkTracker.queueTracked = true
+
+		const result = await runRoleCard(deps, {
+			loadedGuild: guild,
+			depth: 0,
+			roleName: 'main',
+			task: 'do it',
+		})
+
+		expect(result.status).toBe('needs_clarification')
+		expect(events.some((event) => event.type === 'agent_call')).toBe(false)
+		expect(rootSnapshots.read()).toBeNull()
+		const parkCheckpoint = checkpoints[checkpoints.length - 1]
+		expect(parkCheckpoint?.parkedAsk).toMatchObject({ toolCallId: 'ask_1', question: 'Which database?' })
+		const parkedHistory = parkCheckpoint?.frames[0]?.roleState.history ?? []
+		expect(parkedHistory.some((message) => message.role === 'tool' && message.tool_call_id === 'agent_1')).toBe(false)
+		expect(parkedHistory[parkedHistory.length - 1]).toEqual({ role: 'tool', content: '{"question":"Which database?","parked":true}', tool_call_id: 'ask_1' })
 	})
 
 	test('after a write-capable role has started, ask_human blocks on the human backend exactly as today', async () => {
@@ -3988,7 +4186,7 @@ describe('durable pending invocation reconciliation', () => {
 
 	function pendingCheckpoint(toolCall: ToolCall, assistantContent = ''): RunCheckpoint {
 		return {
-			version: 2,
+			version: 3,
 			runId: 'test-run',
 			startTime: '2026-01-01T00:00:00.000Z',
 			registryCounter: 1,
@@ -4195,7 +4393,7 @@ describe('durable pending invocation reconciliation', () => {
 		const guild = buildPendingGuild(['echo', 'finish'])
 		const calls = [echoCall('e1'), echoCall('e2')]
 		const checkpoint: RunCheckpoint = {
-			version: 2,
+			version: 3,
 			runId: 'test-run',
 			startTime: '2026-01-01T00:00:00.000Z',
 			registryCounter: 1,
@@ -4249,7 +4447,7 @@ describe('durable pending invocation reconciliation', () => {
 		const guild = buildPendingGuild(['echo', 'finish'])
 		const calls = [echoCall('e1'), echoCall('e2'), echoCall('e3')]
 		const checkpoint: RunCheckpoint = {
-			version: 2,
+			version: 3,
 			runId: 'test-run',
 			startTime: '2026-01-01T00:00:00.000Z',
 			registryCounter: 1,
@@ -4332,7 +4530,7 @@ describe('durable pending invocation reconciliation', () => {
 	test('stale handler and interrupt invocations are closed before the role loop re-enters', async () => {
 		const guild = buildPendingGuild(['finish'])
 		const checkpoint: RunCheckpoint = {
-			version: 2,
+			version: 3,
 			runId: 'test-run',
 			startTime: '2026-01-01T00:00:00.000Z',
 			registryCounter: 2,
@@ -4489,7 +4687,7 @@ describe('durable pending invocation reconciliation', () => {
 		const guild = buildPendingGuild(['echo', 'finish'])
 		const calls = [finishCall({ status: 'success', summary: 'already done' }), echoCall('e2')]
 		const checkpoint: RunCheckpoint = {
-			version: 2,
+			version: 3,
 			runId: 'test-run',
 			startTime: '2026-01-01T00:00:00.000Z',
 			registryCounter: 1,
@@ -4621,7 +4819,7 @@ describe('durable pending invocation reconciliation', () => {
 		const badFinish: ToolCall = { id: 'bad_finish', type: 'function', function: { name: 'finish', arguments: JSON.stringify({ status: 'success', summary: '' }) } }
 		const echo = echoCall('e1')
 		const checkpoint: RunCheckpoint = {
-			version: 2,
+			version: 3,
 			runId: 'test-run',
 			startTime: '2026-01-01T00:00:00.000Z',
 			registryCounter: 1,

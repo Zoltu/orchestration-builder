@@ -20,6 +20,7 @@ import type { ReadProjectDoc } from './project-docs.js'
 import { resumeRoleStack } from './resume.js'
 import { createRoleRegistry } from './role-registry.js'
 import type { RoleSnapshotStore } from './role-snapshot.js'
+import type { ReadPriorRootSnapshot, RootSnapshotStore } from './root-snapshot.js'
 import type { ToolPlatform } from './tool-platform-port.js'
 import type { RoleDelta } from './stream-channel.js'
 
@@ -44,8 +45,12 @@ export interface ExecutorDependencies {
 	publishDelta: (delta: RoleDelta) => void
 	// The per-run store of finished child conversations, so a parent can continue a finished child as a new seeded instance.
 	roleSnapshots: RoleSnapshotStore
+	// The per-run store of the entry role's conversation, written at a terminal so a later continuation can replay it.
+	rootSnapshots: RootSnapshotStore
 	// The leaf that reads a role's declared projectDocs from the workspace (project-docs.ts), closed over the workspace root by the service. Rides into EngineDependencies so buildInitialHistory can inject the entry role's project-context block at run start.
 	readProjectDoc: ReadProjectDoc
+	// The leaf that reads a prior run's root snapshot, closed over the runs base directory by the service.
+	readPriorRootSnapshot: ReadPriorRootSnapshot
 	// The run's existing log events, read at resume so a pending invocation whose terminal was already durable is reconciled without re-dispatching or duplicating the terminal.
 	readRunLogEvents: ReadRunLogEvents
 	// The run-scoped base commit state, created by the caller so the service can share it with the git tool handlers; runExecutor records the starting base and resumeExecutor restores it from the checkpoint.
@@ -91,7 +96,9 @@ function buildEngineDependencies(deps: ExecutorDependencies, input: EngineDepend
 		contextPressureTracker,
 		publishDelta: deps.publishDelta,
 		roleSnapshots: deps.roleSnapshots,
+		rootSnapshots: deps.rootSnapshots,
 		readProjectDoc: deps.readProjectDoc,
+		readPriorRootSnapshot: deps.readPriorRootSnapshot,
 		parkTracker,
 		baseTracker: deps.baseTracker,
 		// The run's lineage rides the recorder so checkpoints written after a resume keep stamping continuesFrom onto the entry frame — the live context does not carry it on the resume path. The logging level needs no such stamp: the entry context carries it and the recorder serializes from there.
@@ -217,7 +224,7 @@ export async function resumeExecutor(deps: ExecutorDependencies, checkpoint: Run
 	const effort = entryFrame.effort ?? DEFAULT_EFFORT
 	const involvement = entryFrame.involvement ?? DEFAULT_INVOLVEMENT
 	const logLevel = entryFrameLogLevel(entryFrame)
-	// The checkpoint carries the lineage id only (not the prior task or outcome): on resume the entry role's history — the prior turns and the new user message included — is restored from the checkpoint verbatim, so the full outcome is not recomposed and the empty task/summary here exist only so the metas keep the continuesFrom field.
+	// The checkpoint carries the lineage id only (not the prior task or outcome): on resume the entry role's history — the replayed prior conversation, the current-context message, and the task included — is restored from the checkpoint verbatim, so the full outcome is not recomposed and the empty task/summary here exist only so the metas keep the continuesFrom field.
 	const continuation: RunContinuation | undefined = entryFrame.continuesFrom !== undefined ? { runId: entryFrame.continuesFrom, task: '', summary: '' } : undefined
 	const runOptions: RunOptions = {
 		runId: checkpoint.runId,

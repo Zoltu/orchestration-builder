@@ -31,7 +31,7 @@ function suspendedMeta(runId: string, suspension: SuspensionRecord): RunMeta {
 
 function checkpointWithSuspension(runId: string, suspension: SuspensionRecord): RunCheckpoint {
 	return {
-		version: 2,
+		version: 3,
 		runId,
 		startTime: START,
 		registryCounter: 1,

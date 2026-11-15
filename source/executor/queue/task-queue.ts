@@ -312,7 +312,7 @@ export function createTaskQueue(dependencies: TaskQueueDependencies): TaskQueueM
 		}
 		if (item.continuesFrom !== undefined) {
 			const priorMeta = parseRunMetaText(item.continuesFrom)
-			// The prior run's terminal status, task, and full outcome carried from its meta. Only this branch renders reference turns, so only here is the continued run excluded from the briefing's completed-run lines. An unreadable or non-terminal prior meta degrades to a briefing-only dispatch rather than dropping the item's run.
+			// The prior run's terminal status, task, and full outcome carried from its meta. Only this branch carries the prior run's replayed conversation or fallback turns, so only here is the continued run excluded from the briefing's completed-run lines. An unreadable or non-terminal prior meta degrades to a briefing-only dispatch rather than dropping the item's run.
 			if (priorMeta !== null && isTerminalRunStatus(priorMeta.status)) {
 				return {
 					task: item.task,
@@ -329,7 +329,7 @@ export function createTaskQueue(dependencies: TaskQueueDependencies): TaskQueueM
 				}
 			}
 		}
-		// A first queue dispatch — or a degraded continuation whose prior meta is unreadable or non-terminal — records no lineage and carries only the briefing; without reference turns there is no reason to omit the continued run from the completed-run lines.
+		// A first queue dispatch — or a degraded continuation whose prior meta is unreadable or non-terminal — records no lineage and carries only the briefing; without a replayed prior conversation or fallback turns there is no reason to omit the continued run from the completed-run lines.
 		return { task: item.task, ...overrides, continuation: { task: item.task, summary: '', briefing: composeBriefing() } }
 	}
 

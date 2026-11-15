@@ -2,7 +2,7 @@ import { createResultCard, createToolError, isErrorKind } from './errors.js'
 import type { DiscardedRetrySpend, LlmUsage, LlmUsagePayload, LogEvent, Message, ResultCard, RoleDefinition, RoleOutcome, SuspensionRecord, ToolCall, ToolManifest, ToolResult } from './types.js'
 import { isObject, isResultCard, safeJsonParse } from './validation.js'
 import { checkGlobalBudgets, checkRoleBudgets } from './budgets.js'
-import { buildInitialHistory, createContextManager, DEFAULT_PROTECTED_PREFIX_LENGTH, truncateToolOutput, type ContextManager } from './context/index.js'
+import { buildInitialHistory, createContextManager, truncateToolOutput, type ContextManager } from './context/index.js'
 import { logEvent, type EngineContext, type EngineDependencies, type ResumedRole, type RoleState, type SeededRole, type SuspendedTurn } from './engine-state.js'
 import { isWriteCapableRole, parkCard, type ParkedAnswer } from './park-state.js'
 import { drainInterrupts } from './interrupt-engine.js'
@@ -11,6 +11,7 @@ import { assistantContentForToolCallBatch, humanAnswerPayload, roleCallId, type 
 import { hashArguments, RECENT_TOOL_CALLS_LIMIT } from './role-inspection.js'
 import type { RoleRegistryEntry } from './role-registry.js'
 import { buildContinuationHistory, selectContinuableChild } from './role-snapshot.js'
+import { buildRootConversation } from './root-snapshot.js'
 import type { RunToolScope, ToolPlatform } from './tool-platform-port.js'
 import { parseFinishArguments } from './tools/builtin-tools.js'
 import type { PendingInterlude, PendingInvocation } from './checkpoint.js'
@@ -516,13 +517,14 @@ export async function runRole(deps: EngineDependencies, context: EngineContext, 
 	if (resumed !== undefined) {
 		roleState = { ...resumed.roleState }
 	} else {
-		// A seeded child conversation is ordinary history even when its first turns happen to look like a continuation, so it always keeps the default prefix.
+		// A seeded child conversation is ordinary history even when its first turns happen to look like a continuation, so its whole seeded conversation is the protected opening.
 		const initial = seeded !== undefined
-			? { history: seeded.history, protectedPrefixLength: DEFAULT_PROTECTED_PREFIX_LENGTH }
+			? { history: seeded.history, protectedPrefixLength: seeded.history.length, contextMessageIndex: undefined }
 			: buildInitialHistory(systemPrompt, context, deps)
 		roleState = {
 			history: initial.history,
 			protectedPrefixLength: initial.protectedPrefixLength,
+			...(initial.contextMessageIndex !== undefined ? { contextMessageIndex: initial.contextMessageIndex } : {}),
 			lastPromptTokens: 0,
 			recentCompactionPromptTokens: [],
 			recentToolCalls: [],
@@ -671,6 +673,15 @@ export async function runRole(deps: EngineDependencies, context: EngineContext, 
 		...(context.parent !== undefined ? { parent: context.parent } : {}),
 		pausesRun: finalCard.status === 'needs_clarification' && (context.depth === 0 || deps.parkTracker.parkedAsk !== undefined),
 	})
+	// The root snapshot is the entry role's conversation for the next continuation to replay. It is written only for the entry role and never for a handler, and a suspended or paused role returned before this point. A parked ask is excluded too: its history may omit results for calls after the ask, and its answer resumes this same run rather than starting a continuation.
+	if (context.depth === 0 && context.parentRoleId === undefined && context.handlerOf === undefined && deps.parkTracker.parkedAsk === undefined) {
+		deps.rootSnapshots.write({
+			roleName: context.roleName,
+			task: context.task,
+			finishedAt: new Date().toISOString(),
+			history: buildRootConversation(roleState.history, roleState.contextMessageIndex),
+		})
+	}
 	// A finished child is persisted so its parent can later continue it as a new seeded instance, across a restart. Only children qualify (a root has no parent to continue it) and handler instances are excluded — they are platform-invoked and never a parent's delegation.
 	if (context.parentRoleId !== undefined && context.handlerOf === undefined) {
 		deps.roleSnapshots.write({

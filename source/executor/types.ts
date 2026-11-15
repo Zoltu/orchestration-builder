@@ -93,7 +93,7 @@ export interface RoleDefinition {
 	tools: string[]
 	// Optional non-empty list of concept names from the guild's top-level `concepts` registry whose file contents the loader appends to this role's system prompt, in declaration order (see docs/reference.md "Guild format").
 	concepts?: string[]
-	// Optional workspace-relative file paths whose contents are injected into this role's initial user message at depth 0 as untrusted project context (see docs/reference.md "Guild format" and project-docs.ts). A missing or unreadable file is skipped with a notice rather than failing the run.
+	// Optional workspace-relative file paths whose contents are injected into this role's current-context message at depth 0 as untrusted project context (see docs/reference.md "Guild format" and project-docs.ts). A missing or unreadable file is skipped with a notice rather than failing the run.
 	projectDocs?: string[]
 	label?: HumanFacingText
 	description?: HumanFacingText
@@ -274,20 +274,21 @@ export interface ResultCard {
 	detail?: string
 }
 
-// The resolved prior-run lineage and briefing channel for a queue-dispatched run: a genuine continuation carries the prior run's id, operator task, and full visible outcome; a first queue dispatch carries only the interim briefing, with runId omitted so meta.continuesFrom stays honest. The executor treats it as an opaque channel — it validates, persists the lineage in meta, and turns the outcome into the entry context's prior turns; the Guild decides what the continuation means.
+// The resolved prior-run lineage and briefing channel for a queue-dispatched run: a genuine continuation carries the prior run's id, operator task, and full visible outcome; a first queue dispatch carries only the interim briefing, with runId omitted so meta.continuesFrom stays honest. The prior run's root snapshot is the primary source of the replayed conversation; the task/summary/status/result/error fields here are the fallback used only when that snapshot is absent. The executor treats it as an opaque channel — it validates, persists the lineage in meta, and builds the entry context's history from the snapshot or the fallback; the Guild decides what the continuation means.
 export interface RunContinuation {
-	// Present only when the run genuinely continues a prior run; absent for a first queue dispatch.
+	// Present only when the run genuinely continues a prior run; absent for a first queue dispatch. Its root snapshot, when present, supplies the replayed conversation.
 	runId?: string
+	// The prior operator task, used only by the no-snapshot fallback.
 	task: string
-	// The prior result summary. It may be empty for a result-less terminal; result/status/error carry the complete visible outcome when present.
+	// The prior result summary, used only by the no-snapshot fallback. It may be empty for a result-less terminal; result/status/error carry the complete visible outcome when present.
 	summary: string
-	// The prior run's terminal status, absent only for a briefing-only continuation; the result card (or the run-level error kind) still resolves the displayed status when present.
+	// The prior run's terminal status, absent only for a briefing-only continuation. Used only by the no-snapshot fallback, where the result card (or the run-level error kind) still resolves the displayed status when present.
 	status?: TerminalRunStatus
-	// The prior run's full result card, so the synthesized assistant turn can render the summary, artifacts, and surfaced error message rather than only the summary; the raw technical detail is deliberately excluded from model history.
+	// The prior run's full result card, so the no-snapshot fallback's synthesized assistant turn can render the summary, artifacts, and surfaced error message rather than only the summary; the raw technical detail is deliberately excluded from model history.
 	result?: ResultCard
-	// The prior run's run-level error (absent when the prior run finished cleanly), surfaced ahead of the result card's error message.
+	// The prior run's run-level error (absent when the prior run finished cleanly), surfaced ahead of the result card's error message in the no-snapshot fallback.
 	error?: { kind: ErrorKind; message: string }
-	// The interim briefing lines about what happened while the task waited in the queue (docs/queueing.md "The interim briefing"), composed by the scheduler and rendered in the new user message under the same depth-0 gate as the marker.
+	// The interim briefing lines about what happened while the task waited in the queue (docs/queueing.md "The interim briefing"), composed by the scheduler and rendered in the current-context message before the task under the same depth-0 gate as the marker. Empty means there is nothing to report and no block is emitted.
 	briefing?: string[]
 }
 

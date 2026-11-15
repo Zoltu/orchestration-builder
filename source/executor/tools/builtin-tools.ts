@@ -222,10 +222,9 @@ interface ReplaceOperation {
 
 type ContextEditOperation = DropOperation | StripReasoningOperation | ReplaceOperation
 
-// The protected prefix is untouchable in every edit operation — the contract the context-manager prompt teaches, enforced here so a bad range cannot amputate the target's identity or the prior-run turns the new task depends on. Validation rejects the whole call atomically, before any operation applies.
+// The protected prefix is untouchable in every edit operation — the contract the context-manager prompt teaches, enforced here so a bad range cannot amputate the target's identity or the replayed prior conversation the new task depends on. Validation rejects the whole call atomically, before any operation applies.
 function protectedPrefixDescription(prefixLength: number): string {
-	if (prefixLength === 4) return 'the system prompt (index 0), the prior-run reference turns (indices 1-2), and the current task (index 3)'
-	return 'the system prompt (index 0) and the current task (index 1)'
+	return `the complete initial history (indices 0-${prefixLength - 1})`
 }
 
 function validateRange(range: unknown): [number, number] | null {

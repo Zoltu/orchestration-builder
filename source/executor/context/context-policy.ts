@@ -20,21 +20,6 @@ export function truncateToolOutput(text: string, maxChars: number): TruncatedOut
 	return { text: `${truncated}\n${marker}`, truncated: true, removedChars: removed }
 }
 
-// The opening messages every role keeps by default: the system prompt and the current task. An entry role whose history also carries the prior run's reference turns persists 4 explicitly, so neither compaction nor edit_context has to infer the shape from message roles — a seeded child conversation (always prefix 2, even when its first turns look like a continuation by role) and an ordinary turn sequence stay fully editable.
-export const DEFAULT_PROTECTED_PREFIX_LENGTH = 2 as const
-
-// The exact four-message opening a continuation history has, including a non-empty synthesized result whose wire mapping cannot be dropped. Used only to validate a persisted prefix of 4 and to upgrade a checkpoint written before the explicit field existed; it is never used to infer protection during normal operation.
-export function hasContinuationPrefixShape(history: Message[]): boolean {
-	if (history.length < 4) return false
-	if (history[0]?.role !== 'system') return false
-	if (history[1]?.role !== 'user') return false
-	const priorResult = history[2]
-	if (priorResult?.role !== 'assistant') return false
-	if (priorResult.content === '') return false
-	if (priorResult.tool_calls !== undefined && priorResult.tool_calls.length > 0) return false
-	return history[3]?.role === 'user'
-}
-
 export function stripReasoning(messages: Message[], startIndex?: number, endIndex?: number): Message[] {
 	const start = startIndex ?? 0
 	const end = endIndex ?? messages.length
@@ -52,7 +37,7 @@ export interface ContextCompactionOptions {
 	promptTokens: number
 	// Fraction of the context window the compacted history should estimate under, leaving headroom for estimator error and the completion reservation.
 	targetFraction: number
-	// The role state's explicit protected prefix: 2 for the system prompt and current task, 4 when the entry role was seeded with prior-run reference turns.
+	// The role state's explicit protected prefix: the complete initial history (system, any replayed prior conversation, current context, and task) for the entry role, or the system prompt and task for a child. Only turns after it are compactable.
 	protectedPrefixLength: ProtectedPrefixLength
 }
 
@@ -89,7 +74,7 @@ function totalChars(messages: Message[]): number {
 	return chars
 }
 
-// The protected prefix (the system prompt, the current task, and any continuation reference turns) is never dropped, so blocks cover the prefix onward. An assistant message carrying tool_calls is grouped with the tool-result messages that answer it: dropping must take the whole group or none of it, because an assistant tool_call without its results (or an orphan tool message) is a malformed request on OpenAI-compatible endpoints.
+// The protected prefix (the complete initial history) is never dropped, so blocks cover the prefix onward. Later turns remain compactable. An assistant message carrying tool_calls is grouped with the tool-result messages that answer it: dropping must take the whole group or none of it, because an assistant tool_call without its results (or an orphan tool message) is a malformed request on OpenAI-compatible endpoints.
 interface HistoryBlock {
 	start: number
 	end: number
@@ -117,7 +102,7 @@ function segmentBlocks(messages: Message[], protectedPrefixLength: ProtectedPref
 	return blocks
 }
 
-// The automatic compaction backstop: drop the oldest turns after the explicit protected prefix, truncate oversized surviving tool results, then — only when the estimate still will not fit — strip reasoning from the oldest survivors after the prefix, never from the last assistant message. Reasoning is replayed to the wire every turn (see mapHistoryToResponsesInput), so stripping it rewrites what the model believes it decided; that cost is accepted only after dropping and truncating cannot fit, and shedding reasoning proactively remains the guild's deliberate choice via the edit_context strip_reasoning op.
+// The automatic compaction backstop: drop the oldest turns after the explicit protected prefix (the complete initial history), truncate oversized surviving tool results, then — only when the estimate still will not fit — strip reasoning from the oldest survivors after the prefix, never from the last assistant message. Reasoning is replayed to the wire every turn (see mapHistoryToResponsesInput), so stripping it rewrites what the model believes it decided; that cost is accepted only after dropping and truncating cannot fit, and shedding reasoning proactively remains the guild's deliberate choice via the edit_context strip_reasoning op.
 export function compactHistoryForContextBudget(history: Message[], options: ContextCompactionOptions): ContextCompactionReport {
 	const targetTokens = Math.floor(options.contextWindow * options.targetFraction)
 	const charsPerToken = options.promptTokens > 0 ? totalChars(history) / options.promptTokens : DEFAULT_CHARS_PER_TOKEN
@@ -144,7 +129,8 @@ export function compactHistoryForContextBudget(history: Message[], options: Cont
 	while (estimateTokens(totalChars(compacted)) > targetTokens) {
 		let longestIndex = -1
 		let longestChars = 0
-		for (let i = 0; i < compacted.length; i++) {
+		// Only tool results after the protected prefix are candidates: the replayed prior conversation's tool results are part of the complete initial history and must survive verbatim.
+		for (let i = prefix; i < compacted.length; i++) {
 			const candidate = compacted[i]
 			if (candidate === undefined || candidate.role !== 'tool') continue
 			if (candidate.content.length > longestChars) {

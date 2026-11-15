@@ -12,6 +12,7 @@ import type { RunBaseTracker } from './base-state.js'
 import type { ParkedAnswer, RunParkTracker } from './park-state.js'
 import type { RoleRegistry } from './role-registry.js'
 import type { RoleSnapshotStore } from './role-snapshot.js'
+import type { ReadPriorRootSnapshot, RootSnapshotStore } from './root-snapshot.js'
 import type { RoleState } from './state.js'
 import type { RoleDelta } from './stream-channel.js'
 import type { ToolPlatform } from './tool-platform-port.js'
@@ -30,7 +31,7 @@ export interface EngineContext {
 	involvement?: InvolvementLevel
 	// The run's logging level (docs/reference.md "Logging level"), set on the entry-role context by runExecutor and inherited by children through the context spread. The engine reads it (the inquiry briefing's run-log note qualifies what the log carries); roles never see it. A context without the level reads as full detail.
 	logLevel?: LogLevel
-	// The prior run this run continues, set only on the entry-role context by runExecutor. Like effort, it rides the context spread to children but buildInitialHistory gates it on depth 0, so the prior-run reference turns and the new user message's marker and briefing appear only in the entry role's initial history — exactly once per run. Never set on resume: the composed history is already checkpointed, so re-deriving it would duplicate it.
+	// The prior run this run continues, set only on the entry-role context by runExecutor. Like effort, it rides the context spread to children but buildInitialHistory gates it on depth 0, so the replayed prior conversation, the marker, and the briefing appear only in the entry role's initial history — exactly once per run. Never set on resume: the composed history is already checkpointed, so re-deriving it would duplicate it.
 	continuation?: RunContinuation
 	// The one-line git notice describing the workspace's starting state (git-state.ts), set only on the entry-role context by runExecutor. Like effort and continuation it rides the context spread to children, but buildInitialHistory gates its injection on depth 0, so it appears once in the entry role's initial history and is never re-derived on resume. Undefined when there is nothing to say (no repository, or the read failed).
 	workspaceGitNotice?: string
@@ -70,8 +71,12 @@ export interface EngineDependencies {
 	publishDelta: (delta: RoleDelta) => void
 	// The per-run store of finished child conversations, so a parent can continue a finished child as a new seeded instance across a restart (the live registry does not survive one).
 	roleSnapshots: RoleSnapshotStore
-	// The leaf that reads a role's declared projectDocs from the workspace at run start (project-docs.ts); buildInitialHistory injects the bounded block into the entry role's depth-0 initial user message, so it is read once and rides the checkpoint thereafter.
+	// The per-run store of the entry role's conversation, written at a terminal so a later continuation can replay it verbatim.
+	rootSnapshots: RootSnapshotStore
+	// The leaf that reads a role's declared projectDocs from the workspace at run start (project-docs.ts); buildInitialHistory injects the bounded block into the entry role's depth-0 current-context message, so it is read once and rides the checkpoint thereafter.
 	readProjectDoc: ReadProjectDoc
+	// The leaf that reads a prior run's root snapshot for a continuation; buildInitialHistory replays it verbatim when present and falls back to the continuation fields when absent.
+	readPriorRootSnapshot: ReadPriorRootSnapshot
 	// The run-scoped incident context a re-suspension inherits. It is cleared by the first successful role call, so a later unrelated failure cannot carry an old attempt count or novel deadline.
 	suspensionIncident: SuspensionIncident
 }

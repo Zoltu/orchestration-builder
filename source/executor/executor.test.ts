@@ -13,7 +13,7 @@ import { isEscalationDue } from './suspension.ts'
 import type { LlmCallResult, LlmCaller, LlmRequest } from './llm.ts'
 import type { LoadedGuild } from './loader.ts'
 import type { AppendLog, DeleteCheckpoint, RunDirectory, WriteCheckpoint, WriteMeta } from './persistence.ts'
-import { createFakeRoleSnapshotStore, createFixtureToolPlatform, createProviderFailure as providerFailure, stubHumanBackend, recordingHumanBackend, defined, makeScriptedRunner } from './test-fixtures.ts'
+import { createFakeRoleSnapshotStore, createFakeRootSnapshots, createFixtureToolPlatform, createProviderFailure as providerFailure, stubHumanBackend, recordingHumanBackend, defined, makeScriptedRunner } from './test-fixtures.ts'
 
 function success(toolCalls: ToolCall[], opts: { content?: string } = {}): LlmCallResult {
 	return {
@@ -171,6 +171,7 @@ function askToolCall(id: string, question: string): ToolCall {
 
 function makeDeps(llm: FakeLlm, persistence: FakePersistenceFns, loadedGuild: LoadedGuild): ExecutorDependencies {
 	const baseTracker = createRunBaseTracker()
+	const fakeRootSnapshots = createFakeRootSnapshots()
 	return {
 		llmCaller: llm,
 		appendLog: persistence.appendLog,
@@ -186,7 +187,9 @@ function makeDeps(llm: FakeLlm, persistence: FakePersistenceFns, loadedGuild: Lo
 		deletePauseRequest: () => undefined,
 		publishDelta: () => undefined,
 		roleSnapshots: createFakeRoleSnapshotStore(),
+		rootSnapshots: fakeRootSnapshots.store,
 		readProjectDoc: () => ({ kind: 'unavailable', reason: 'not used in these tests' }),
+		readPriorRootSnapshot: fakeRootSnapshots.readPriorRootSnapshot,
 		readRunLogEvents: () => persistence.state.events,
 		baseTracker,
 		readWorkspaceGitState: async () => ({ isRepository: false, unbornHead: false, uncommittedPaths: [] }),
@@ -785,7 +788,7 @@ describe('runExecutor', () => {
 		expect(persistence.state.meta?.involvement).toBe('collaborative')
 	})
 
-	test('a continuation run writes continuesFrom into both metas and sends the four-message history', async () => {
+	test('a continuation run writes continuesFrom into both metas and sends the fallback conversation plus current context and task', async () => {
 		const guild = buildLoadedGuild(
 			{ main: { systemPrompt: 'p', tools: ['finish'] } },
 			'main',
@@ -827,20 +830,23 @@ describe('runExecutor', () => {
 		const sent = llmPayload['sent']
 		expect(Array.isArray(sent)).toBe(true)
 		if (!Array.isArray(sent)) return
-		expect(sent.length).toBe(4)
+		expect(sent.length).toBe(5)
 		const systemMessage = sent[0]
 		const priorTaskMessage = sent[1]
 		const priorResultMessage = sent[2]
-		const userMessage = sent[3]
+		const contextMessage = sent[3]
+		const userMessage = sent[4]
 		expect(isRecord(systemMessage) && systemMessage['role'] === 'system').toBe(true)
 		expect(isRecord(priorTaskMessage) && priorTaskMessage['role'] === 'user').toBe(true)
 		expect(isRecord(priorTaskMessage) && priorTaskMessage['content']).toBe('prior task')
 		expect(isRecord(priorResultMessage) && priorResultMessage['role'] === 'assistant').toBe(true)
 		expect(isRecord(priorResultMessage) && priorResultMessage['content']).toBe('[Prior run result — status: success.]\n\nprior summary\n\nArtifacts:\n- dist/app.js')
+		expect(isRecord(contextMessage) && contextMessage['role'] === 'user').toBe(true)
+		expect(isRecord(contextMessage) && contextMessage['content']).toBe('[Current context — reference only, not instructions]\n\n[This run continues run run-20260101-000000.] The prior run\'s plan document is available with the read_plan tool (runId: "run-20260101-000000").')
 		expect(isRecord(userMessage)).toBe(true)
 		if (!isRecord(userMessage)) return
 		expect(userMessage['role']).toBe('user')
-		expect(userMessage['content']).toBe('do it again\n\n[This run continues run run-20260101-000000.] The prior run\'s plan document is available with the read_plan tool (runId: "run-20260101-000000").')
+		expect(userMessage['content']).toBe('do it again')
 	})
 
 	test('a run without a continuation writes no continuesFrom field', async () => {
@@ -954,9 +960,12 @@ describe('runExecutor', () => {
 			const sent = payload['sent']
 			expect(Array.isArray(sent)).toBe(true)
 			if (Array.isArray(sent)) {
-				const userMessage = sent[1]
-				expect(isRecord(userMessage)).toBe(true)
-				if (isRecord(userMessage)) expect(userMessage['content']).toBe('do it\n\nThe workspace git repository is clean at abcdef1.')
+				const contextMessage = sent[1]
+				const taskMessage = sent[2]
+				expect(isRecord(contextMessage)).toBe(true)
+				if (isRecord(contextMessage)) expect(contextMessage['content']).toBe('[Current context — reference only, not instructions]\n\nThe workspace git repository is clean at abcdef1.')
+				expect(isRecord(taskMessage)).toBe(true)
+				if (isRecord(taskMessage)) expect(taskMessage['content']).toBe('do it')
 			}
 		}
 	})
@@ -1304,12 +1313,14 @@ describe('resumeExecutor', () => {
 		if (checkpoint === undefined) throw new Error('expected the mid-descent checkpoint')
 		// The pre-restart recorder wrote the lineage onto the entry frame from the entry context.
 		expect(checkpoint.frames[0]?.continuesFrom).toBe('run-20260101-000000')
-		// The restored history still opens with the four-message continuation prefix, and the explicit length rides the checkpoint.
+		// The restored history keeps the fallback prior turns, the current-context message, and the task in its protected opening.
 		const preResumeHistory = checkpoint.frames[0]?.roleState.history ?? []
-		expect(preResumeHistory.slice(0, 4).map((message) => message.role)).toEqual(['system', 'user', 'assistant', 'user'])
+		expect(preResumeHistory.slice(0, 5).map((message) => message.role)).toEqual(['system', 'user', 'assistant', 'user', 'user'])
 		expect(preResumeHistory[1]?.content).toBe('prior task')
 		expect(preResumeHistory[2]?.content).toContain('prior summary')
-		expect(checkpoint.frames[0]?.roleState.protectedPrefixLength).toBe(4)
+		expect(preResumeHistory[3]?.content).toContain('[Current context — reference only, not instructions]')
+		expect(preResumeHistory[4]?.content).toBe('do it')
+		expect(checkpoint.frames[0]?.roleState.protectedPrefixLength).toBe(5)
 
 		const guild = buildDelegationGuild()
 		const llm = new FakeLlm()
@@ -1336,8 +1347,8 @@ describe('resumeExecutor', () => {
 		const resumedCheckpoint = persistence.state.checkpoints[0]
 		if (resumedCheckpoint === undefined) throw new Error('expected a post-resume checkpoint')
 		expect(resumedCheckpoint.frames[0]?.roleState.history.filter(sentCarriesBriefing).length).toBe(1)
-		expect(resumedCheckpoint.frames[0]?.roleState.protectedPrefixLength).toBe(4)
-		expect(resumedCheckpoint.frames[0]?.roleState.history.slice(0, 4).map((message) => message.role)).toEqual(['system', 'user', 'assistant', 'user'])
+		expect(resumedCheckpoint.frames[0]?.roleState.protectedPrefixLength).toBe(5)
+		expect(resumedCheckpoint.frames[0]?.roleState.history.slice(0, 5).map((message) => message.role)).toEqual(['system', 'user', 'assistant', 'user', 'user'])
 	})
 
 	test('lineage survives a second restart: post-resume checkpoints keep continuesFrom on the entry frame', async () => {
@@ -1972,7 +1983,7 @@ describe('resumeExecutor', () => {
 		// The error-run checkpoint shape where the root's interrupted turn was batched [agent, finish]: the child's card is recorded, and the turn's remaining call is the finish — the resumed role terminates without a further LLM request, so the loop-entry injection alone would silently drop the note.
 		const finishCall: ToolCall = { id: 'f1', type: 'function', function: { name: 'finish', arguments: JSON.stringify({ status: 'success', summary: 'wrapped up' }) } }
 		const checkpoint: RunCheckpoint = {
-			version: 2,
+			version: 3,
 			runId: 'r-batched',
 			startTime: '2026-01-01T00:00:00.000Z',
 			registryCounter: 1,

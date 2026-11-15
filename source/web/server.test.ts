@@ -757,7 +757,7 @@ function terminalMeta(runId: string, task: string): RunMeta {
 // A minimal valid checkpoint for the resume tests: a single depth-0 frame (an active entry role).
 function resumeCheckpoint(runId: string): RunCheckpoint {
 	return {
-		version: 2,
+		version: 3,
 		runId,
 		startTime: '2026-01-01T00:00:00.000Z',
 		registryCounter: 1,

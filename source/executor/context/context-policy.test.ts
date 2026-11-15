@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { Message } from '../types.js'
-import { stripReasoning, truncateToolOutput } from './context-policy.js'
+import { compactHistoryForContextBudget, stripReasoning, truncateToolOutput } from './context-policy.js'
 
 describe('truncateToolOutput', () => {
 	test('returns the text unchanged when under the limit', () => {
@@ -97,3 +97,59 @@ describe('stripReasoning', () => {
 		expect(result[0]?.reasoning).toBeUndefined()
 	})
 })
+
+describe('compactHistoryForContextBudget — complete initial history prefix', () => {
+	const initialHistory: Message[] = [
+		{ role: 'system', content: 'sys' },
+		{ role: 'user', content: 'prior task' },
+		{ role: 'assistant', content: 'prior result' },
+		{ role: 'user', content: 'current context' },
+		{ role: 'user', content: 'current task' },
+	]
+
+	test('keeps a prefix equal to the initial history length even when it exceeds the target', () => {
+		const history: Message[] = [
+			...initialHistory,
+			{ role: 'assistant', content: 'a'.repeat(4000) },
+			{ role: 'user', content: 'b'.repeat(4000) },
+			{ role: 'assistant', content: 'recent' },
+		]
+		const report = compactHistoryForContextBudget(history, { contextWindow: 100, promptTokens: 0, targetFraction: 0.5, protectedPrefixLength: initialHistory.length })
+		expect(report.history.slice(0, initialHistory.length)).toEqual(initialHistory)
+		expect(report.droppedMessages).toBeGreaterThan(0)
+	})
+
+	test('never drops the initial history while later turns remain compactable', () => {
+		const history: Message[] = [
+			...initialHistory,
+			{ role: 'assistant', content: 'old work'.repeat(500) },
+			{ role: 'user', content: 'old note'.repeat(500) },
+			{ role: 'assistant', content: 'recent' },
+		]
+		const report = compactHistoryForContextBudget(history, { contextWindow: 500, promptTokens: 0, targetFraction: 0.5, protectedPrefixLength: initialHistory.length })
+		expect(report.history.slice(0, initialHistory.length)).toEqual(initialHistory)
+		expect(report.droppedMessages).toBeGreaterThan(0)
+		expect(report.history.length).toBeLessThan(history.length)
+	})
+
+	test('never truncates a tool result inside the protected prefix', () => {
+		const prefixToolResult = 'P'.repeat(5000)
+		const laterToolResult = 'Q'.repeat(5000)
+		const history: Message[] = [
+			{ role: 'system', content: 'sys' },
+			{ role: 'user', content: 'task' },
+			{ role: 'tool', content: prefixToolResult, tool_call_id: 'prefix-1' },
+			{ role: 'tool', content: laterToolResult, tool_call_id: 'later-1' },
+		]
+		const report = compactHistoryForContextBudget(history, { contextWindow: 100, promptTokens: 0, targetFraction: 0.5, protectedPrefixLength: 3 })
+		expect(report.truncatedToolMessages).toBeGreaterThan(0)
+		expect(definedMessage(report.history, 2).content).toBe(prefixToolResult)
+		expect(definedMessage(report.history, 3).content).toContain('[truncated:')
+	})
+})
+
+function definedMessage(messages: Message[], index: number): Message {
+	const message = messages[index]
+	if (message === undefined) throw new Error(`expected a message at index ${index}`)
+	return message
+}

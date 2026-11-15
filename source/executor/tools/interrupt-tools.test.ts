@@ -288,7 +288,7 @@ describe('cross-role context tools', () => {
 		expect(target.logSentBaseline).toBe(4)
 	})
 
-	test('with a continuation-shaped target, indices 0-3 are protected and an edit at 4 succeeds', async () => {
+	test('with a replayed prior conversation target, indices 0-3 are protected and an edit at 4 succeeds', async () => {
 		const { context, target } = makeContext()
 		target.history = [
 			{ role: 'system', content: 'you are the coder' },

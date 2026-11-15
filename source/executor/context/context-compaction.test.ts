@@ -140,7 +140,7 @@ describe('compactHistoryForContextBudget', () => {
 		expect(report.history.map((m) => m.tool_call_id ?? m.role)).toEqual(['system', 'user', 'assistant', 'c'])
 	})
 
-	test('a continuation-shaped history with an explicit prefix of two is ordinary history and may be dropped', () => {
+	test('a replayed prior conversation with an explicit prefix of two is ordinary history and may be dropped', () => {
 		const original = continuationHistory()
 		const report = compactHistoryForContextBudget(original, { contextWindow: 1000, promptTokens: 0, targetFraction: 0.5, protectedPrefixLength: 2 })
 		expect(report.fits).toBe(true)
@@ -149,7 +149,7 @@ describe('compactHistoryForContextBudget', () => {
 		expect(report.history.map((message) => message.tool_call_id ?? message.role)).toEqual(['system', 'user', 'assistant', 'c'])
 	})
 
-	test('a continuation-shaped history keeps its four-message prefix and starts dropping at index 4', () => {
+	test('a replayed prior conversation keeps its explicit protected prefix and starts dropping after it', () => {
 		const original = continuationHistory()
 		const report = compactHistoryForContextBudget(original, { contextWindow: 1400, promptTokens: 0, targetFraction: 0.5, protectedPrefixLength: 4 })
 		expect(report.fits).toBe(true)
@@ -158,7 +158,7 @@ describe('compactHistoryForContextBudget', () => {
 		expect(report.history.map((message) => message.tool_call_id ?? message.role)).toEqual(['system', 'user', 'assistant', 'user', 'assistant', 'c'])
 	})
 
-	test('a continuation-shaped history keeps the prefix even when the remainder cannot fit', () => {
+	test('a replayed prior conversation keeps the prefix even when the remainder cannot fit', () => {
 		const original = continuationHistory()
 		const report = compactHistoryForContextBudget(original, { contextWindow: 100, promptTokens: 0, targetFraction: 0.5, protectedPrefixLength: 4 })
 		expect(report.fits).toBe(false)

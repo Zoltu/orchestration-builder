@@ -211,7 +211,7 @@ describe('createRunDiagnostics', () => {
 describe('createRunDiagnostics checkpoint fallback', () => {
 	test('reads the suspension from a checkpoint when the meta has no suspension', () => {
 		const checkpoint = JSON.stringify({
-			version: 2,
+			version: 3,
 			runId: RUN_ID,
 			startTime: '2026-01-01T00:00:00.000Z',
 			registryCounter: 1,

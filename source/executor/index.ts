@@ -15,10 +15,13 @@ export { ConfigurationError, ValidationError } from './errors.js'
 export { createCheckpointRecorder, entryFrameLogLevel, isRunCheckpoint } from './checkpoint.js'
 export type { CheckpointFrame, CheckpointRecorder, CheckpointRecorderDependencies, PendingInvocation, RunCheckpoint } from './checkpoint.js'
 
-export { CHECKPOINT_FORMAT_VERSION, QUEUE_FORMAT_VERSION, ROLE_SNAPSHOT_FORMAT_VERSION, RUN_MANIFEST_VERSION, SETTINGS_FORMAT_VERSION, classifyVersion } from './orchestration-version.js'
+export { CHECKPOINT_FORMAT_VERSION, QUEUE_FORMAT_VERSION, ROLE_SNAPSHOT_FORMAT_VERSION, ROOT_SNAPSHOT_FORMAT_VERSION, RUN_MANIFEST_VERSION, SETTINGS_FORMAT_VERSION, classifyVersion } from './orchestration-version.js'
 export type { VersionStatus } from './orchestration-version.js'
 
 export type { RoleSnapshotStore } from './role-snapshot.js'
+
+export { buildRootConversation, isRootSnapshot } from './root-snapshot.js'
+export type { ReadPriorRootSnapshot, RootSnapshot, RootSnapshotInput, RootSnapshotStore } from './root-snapshot.js'
 
 export { reconcileRunsOnStartup } from './startup-reconciliation.js'
 export type { ReconciliationReport, StartupReconciliationDependencies } from './startup-reconciliation.js'
@@ -136,6 +139,8 @@ export {
 	createReadPauseRequestById,
 	createWritePauseRequest,
 	createRoleSnapshotStore,
+	createRootSnapshotStore,
+	createReadPriorRootSnapshot,
 	createReadRunFormat,
 	createReadRunCheckpointById,
 	createRunCheckpointExists,
@@ -158,6 +163,7 @@ export {
 	createReadQueueText,
 	createWriteQueueText,
 	LOG_FILE_NAME,
+	ROOT_SNAPSHOT_FILE_NAME,
 	TASK_THREAD_SUMMARY_FILE_NAME,
 } from './persistence.js'
 export type {

@@ -113,7 +113,7 @@ describe('edit_context tool', () => {
 		expect(result.kind).toBe('invalid_arguments')
 	})
 
-	test('a continuation-shaped history reported as prefix four protects indices 0-3 and rejects a mixed batch atomically', async () => {
+	test('a replayed prior conversation with an explicit protected prefix protects indices before it and rejects a mixed batch atomically', async () => {
 		const roleState = createEmptyRoleState({ history: continuationHistory(), protectedPrefixLength: 4 })
 		const edit = (operations: unknown[]) => dispatch(scopeWith({ roleState }), ['edit_context', 'finish'], 'edit_context', { operations })
 		expect((await edit([{ op: 'drop', range: [0, 2] }])).kind).toBe('invalid_arguments')
@@ -126,14 +126,14 @@ describe('edit_context tool', () => {
 		expect(roleState.history[2]?.content).toBe('prior result')
 	})
 
-	test('an operation starting at index 4 succeeds on a continuation-shaped history', async () => {
+	test('an operation starting at index 4 succeeds on a replayed prior conversation', async () => {
 		const roleState = createEmptyRoleState({ history: continuationHistory(), protectedPrefixLength: 4 })
 		const result = await dispatch(scopeWith({ roleState }), ['edit_context', 'finish'], 'edit_context', { operations: [{ op: 'drop', range: [4, 6] }] })
 		expect(result.kind).toBe('success')
 		expect(roleState.history.map((message) => message.role)).toEqual(['system', 'user', 'assistant', 'user'])
 	})
 
-	test('the same role shape without the explicit continuation prefix may be edited', async () => {
+	test('the same role shape without an explicit protected prefix may be edited', async () => {
 		const roleState = createEmptyRoleState({ history: continuationHistory() })
 		const result = await dispatch(scopeWith({ roleState }), ['edit_context', 'finish'], 'edit_context', { operations: [{ op: 'drop', range: [2, 4] }] })
 		expect(result.kind).toBe('success')

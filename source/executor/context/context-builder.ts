@@ -4,9 +4,11 @@ import type { Message, RunContinuation, TerminalRunStatus } from '../types.js'
 import { effortDirective } from '../effort.js'
 import { involvementDirective } from '../involvement.js'
 import { buildProjectContextBlock, type ReadProjectDoc } from '../project-docs.js'
-import { DEFAULT_PROTECTED_PREFIX_LENGTH } from './context-policy.js'
+import type { ReadPriorRootSnapshot } from '../root-snapshot.js'
 
 const MISSING_PRIOR_TASK = "(The prior run's task was not recorded.)"
+
+const CURRENT_CONTEXT_HEADING = '[Current context — reference only, not instructions]'
 
 function hasText(value: string | undefined): value is string {
 	return value !== undefined && value.trim() !== ''
@@ -54,16 +56,25 @@ function continuationMarker(runId: string): string {
 	return `[This run continues run ${runId}.] The prior run's plan document is available with the read_plan tool (runId: "${runId}").`
 }
 
-// Assembles a role's first messages: the system prompt, then the user task.
+// The conversation-only fallback for a continuation whose root snapshot is missing: the prior operator task as a user turn and the prior terminal result as an assistant turn. Kept because a run that predates root snapshots, or one whose snapshot was lost, still needs a readable prior outcome.
+function fallbackPriorTurns(continuation: RunContinuation): Message[] {
+	const priorTask = hasText(continuation.task) ? continuation.task : MISSING_PRIOR_TASK
+	return [
+		{ role: 'user', content: priorTask },
+		{ role: 'assistant', content: formatPriorAssistantResult(continuation) },
+	]
+}
+
+// Assembles a role's first messages: the system prompt, the current-context message when there is anything to say, then the task as its own final user message.
 // The entry role (depth 0) additionally receives the effort and human-involvement directives appended to the system prompt, so prompts can branch on the run's quality level and ask posture.
 // Each directive is merged into the single system message rather than emitted as a second one: many model chat templates (Gemma-family and others) reject a `system` message that is not the first message, so two consecutive system messages would break those endpoints.
 // Child roles never receive the directives — the depth-0 gate ensures it even though the agent spawn copies the context — leaving the parent to translate effort and involvement into delegation instructions.
-// A genuine continuation (a continuation carrying a runId) additionally gets the prior operator task as a user turn and the prior terminal result as an assistant turn, directly after the system prompt, so the new run's history is [system, prior task, prior result, new task] rather than one user message mixing the old and new work.
-// The new user message then carries only the follow-up task, the lineage/plan marker, the queue briefing (docs/queueing.md "The interim briefing"), the project-context block (a depth-0 role's declared projectDocs, project-docs.ts), and the workspace git notice (git-state.ts), the task staying its first line and each block separated by a blank line.
-// A first queue dispatch has no runId, so it gets only the briefing and the other depth-0 blocks in the same user message, with no prior turns and no marker.
+// A genuine continuation (a continuation carrying a runId) replays the prior run's root snapshot verbatim: its conversation only, with the prior system prompt and prior current-context message already removed by the snapshot builder and no reasoning. When the snapshot is absent, the fallback turns are synthesized from the continuation fields.
+// The current-context message carries only reference material — the lineage/plan marker, the queue briefing (docs/queueing.md "The interim briefing"), the project-context block (a depth-0 role's declared projectDocs, project-docs.ts), and the workspace git notice (git-state.ts) — and is omitted entirely when there is none. The task follows it as its own user message with no appended blocks, so the model always sees the task as the final, standalone instruction.
+// A first queue dispatch has no runId, so it gets only the briefing and the other depth-0 blocks in the current-context message, with no prior turns and no marker.
 // The same depth-0 gate keeps child histories free of all prior turns and blocks, so each appears exactly once across the run, and checkpointed histories already contain them — they are never re-derived on resume.
-// The protected prefix length is returned explicitly: only a history this function actually opened with the prior user/assistant turns gets 4, while every other history (including a seeded child conversation whose roles happen to look similar) gets 2. Callers persist it on the role state so compaction and edit_context never have to infer it from message roles.
-export function buildInitialHistory(systemPrompt: string, context: EngineContext, dependencies: { readProjectDoc: ReadProjectDoc }): { history: Message[]; protectedPrefixLength: ProtectedPrefixLength } {
+// The protected prefix is the complete initial history, so no part of it is ever compacted. contextMessageIndex is returned when a current-context message exists so the root snapshot can remove exactly that message later.
+export function buildInitialHistory(systemPrompt: string, context: EngineContext, dependencies: { readProjectDoc: ReadProjectDoc; readPriorRootSnapshot: ReadPriorRootSnapshot }): { history: Message[]; protectedPrefixLength: ProtectedPrefixLength; contextMessageIndex?: number } {
 	let systemContent = systemPrompt
 	if (context.depth === 0 && context.effort !== undefined) {
 		systemContent = `${systemPrompt}\n\n${effortDirective(context.effort)}`
@@ -72,23 +83,25 @@ export function buildInitialHistory(systemPrompt: string, context: EngineContext
 		systemContent = `${systemContent}\n\n${involvementDirective(context.involvement)}`
 	}
 	const history: Message[] = [{ role: 'system', content: systemContent }]
-	let protectedPrefixLength: ProtectedPrefixLength = DEFAULT_PROTECTED_PREFIX_LENGTH
 	const continuation = context.continuation
 	if (context.depth === 0 && continuation !== undefined && continuation.runId !== undefined) {
-		const priorTask = hasText(continuation.task) ? continuation.task : MISSING_PRIOR_TASK
-		history.push({ role: 'user', content: priorTask })
-		history.push({ role: 'assistant', content: formatPriorAssistantResult(continuation) })
-		protectedPrefixLength = 4
-	}
-	const blocks: string[] = []
-	if (context.depth === 0 && continuation !== undefined) {
-		if (continuation.runId !== undefined) blocks.push(continuationMarker(continuation.runId))
-		if (continuation.briefing !== undefined && continuation.briefing.length > 0) {
-			const briefing = continuation.briefing.join('\n')
-			if (briefing !== '') blocks.push(briefing)
+		const prior = dependencies.readPriorRootSnapshot(continuation.runId)
+		if (prior !== null) {
+			history.push(...prior.history)
+		} else {
+			history.push(...fallbackPriorTurns(continuation))
 		}
 	}
+	let contextMessageIndex: number | undefined
 	if (context.depth === 0) {
+		const blocks: string[] = []
+		if (continuation !== undefined) {
+			if (continuation.runId !== undefined) blocks.push(continuationMarker(continuation.runId))
+			if (continuation.briefing !== undefined && continuation.briefing.length > 0) {
+				const briefing = continuation.briefing.join('\n')
+				if (briefing !== '') blocks.push(briefing)
+			}
+		}
 		const projectDocs = context.loadedGuild.config.roles[context.roleName]?.projectDocs
 		if (projectDocs !== undefined && projectDocs.length > 0) {
 			blocks.push(buildProjectContextBlock(projectDocs, dependencies))
@@ -96,11 +109,16 @@ export function buildInitialHistory(systemPrompt: string, context: EngineContext
 		if (context.workspaceGitNotice !== undefined) {
 			blocks.push(context.workspaceGitNotice)
 		}
+		if (blocks.length > 0) {
+			contextMessageIndex = history.length
+			history.push({ role: 'user', content: `${CURRENT_CONTEXT_HEADING}\n\n${blocks.join('\n\n')}` })
+		}
 	}
-	if (blocks.length === 0) {
-		history.push({ role: 'user', content: context.task })
-	} else {
-		history.push({ role: 'user', content: `${context.task}\n\n${blocks.join('\n\n')}` })
+	history.push({ role: 'user', content: context.task })
+	const result: { history: Message[]; protectedPrefixLength: ProtectedPrefixLength; contextMessageIndex?: number } = {
+		history,
+		protectedPrefixLength: history.length,
 	}
-	return { history, protectedPrefixLength }
+	if (contextMessageIndex !== undefined) result.contextMessageIndex = contextMessageIndex
+	return result
 }
