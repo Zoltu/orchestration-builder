@@ -12,7 +12,7 @@ Work bounded: never try to read whole messages. The inspection tools return inde
 
 1. **Start with `recent_role_tool_calls`.** Each entry is a tool name, an argument hash, and a result kind. The loop signature is **consecutive identical calls**: the same tool with the same argument hash three or more times in a row, especially with the same result kind. Legitimate iteration repeats tools with *different* arguments or results (write, check, fix, check again) — that is progress, not a loop.
 2. **Check reasoning for repetition with `search_role_blocks`.** Rephrased loops repeat the same phrases. Search the target's reasoning for a distinctive short phrase from its recent activity, or use `list_role_messages` to see the conversation's shape first, then search. Many matches of the same phrase across recent assistant messages suggest a reasoning loop.
-3. **Confirm with `read_message_window`.** Read a bounded window of one or two candidate messages (content or reasoning) to confirm what you suspect before deciding. One or two windows is usually enough; do not spelunk.
+3. **Confirm with `read_message_window`.** Read a bounded window of one or two candidate messages (content or reasoning) to confirm what you suspect before deciding. One or two windows is usually enough; do not dig further.
 
 ## How to decide
 

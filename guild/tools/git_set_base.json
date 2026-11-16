@@ -1,6 +1,6 @@
 {
 	"name": "git_set_base",
-	"description": "Record or advance the run's base commit: the point reviewers diff against with git_changes_since_base. With no ref, the current HEAD becomes the base; pass ref (a branch, tag, or commit) to pin the base elsewhere. Record the base when a run starts; you may also advance it after a review round completes, so the next round's reviewers see only the changes made since. It records run bookkeeping and never changes the repository. Orchestrator-only.",
+	"description": "Record or advance the run's base commit, the point reviewers diff against with git_changes_since_base. With no ref, the current HEAD becomes the base; pass ref (a branch, tag, or commit) to pin the base elsewhere. Record it when a run starts, and advance it after a review round completes so the next round's reviewers see only changes made since. It records run bookkeeping and never changes the repository. Orchestrator-only.",
 	"humanLabel": {
 		"detailed": ["Git Set Base"],
 		"friendly": ["Set Base"],

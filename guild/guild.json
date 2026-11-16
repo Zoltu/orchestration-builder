@@ -27,7 +27,7 @@
 				"whimsical": ["Conductor"]
 			},
 			"description": {
-				"detailed": ["Coordinates the overall task, delegates to other roles, and ensures progress toward completion."],
+				"detailed": ["Coordinates the overall task and delegates work to other roles."],
 				"friendly": ["Coordinates the task and delegates work to other roles."],
 				"whimsical": ["The maestro keeping all the instruments in sync."]
 			},
@@ -165,7 +165,7 @@
 				"whimsical": ["Fact Checker"]
 			},
 			"description": {
-				"detailed": ["Independently checks a deliverable's claims against the material it describes and its coverage for completeness, then reports findings and a verdict without changing anything."],
+				"detailed": ["Independently checks a deliverable's claims against the material it describes, reports coverage gaps, and gives a verdict without changing anything."],
 				"friendly": ["Checks a deliverable against its sources."],
 				"whimsical": ["Reads the fine print against the source."]
 			},

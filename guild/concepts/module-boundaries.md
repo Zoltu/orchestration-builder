@@ -9,7 +9,8 @@ A module may internally hold pure logic, orchestration, and integration code, wh
 
 A module earns its place only through audit leverage: a reader treats it as a tested black box, reads its contract once, trusts it, and reasons about callers without re-reading internals; the contract should be readable in one sitting, and the implementation large enough that trusting it is a real win.
 The contract is the documentation unit; reuse is a side effect, not the goal.
-A contract nearly as complex as its implementation hides nothing and should be inlined; module design is not reducing coupling, and a tidy dependency graph is not the goal.
+A contract nearly as complex as its implementation hides nothing and should be inlined.
+Reducing coupling is not the goal, and a tidy dependency graph does not justify a boundary.
 
 ### Drawing boundaries
 

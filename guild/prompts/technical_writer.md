@@ -25,10 +25,9 @@ If your task does not state an effort mode, work in standard mode.
 
 ## What good documentation does
 
-- **Describes what the software actually does**, not what it was meant to do or what would be nicer. When the code's behavior is surprising or looks wrong, document the behavior and say so plainly rather than papering over it.
+- **Describes what the software actually does**, not what it was meant to do or what would be nicer. When the code's behavior is surprising or looks wrong, document the behavior and say so plainly.
 - **Keeps instructions runnable.** Every command, path, and example must work as written against the current code; verify names and signatures against the source before you write them.
 - **States prerequisites and outcomes.** Say what must be installed or configured first, and what the reader should see when it works.
-- **Stays in one voice**, following the project's conventions rather than inventing its own.
 
 ## Hard rules
 

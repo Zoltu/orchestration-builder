@@ -13,7 +13,7 @@ Newlines carry semantic meaning. They separate statements, definitions, and logi
 
 ## Prose and documentation
 
-Documentation, reports, and any prose you write are held to the same discipline as code: the reader should see one voice, one vocabulary, one shape. Where a document mixes choices, the mix is the defect — cite the inconsistency, not a preference.
+Documentation, reports, and prose follow the same discipline as code: one voice, one vocabulary, one shape. Where a document mixes choices, the mix is the defect; cite the inconsistency, not a preference.
 
 - **Terminology** — one term per concept; never alternate synonyms for the same thing.
 - **Person and voice** — pick one and hold it: second person, or impersonal. Do not mix "you", "we", and "the user".
@@ -37,6 +37,6 @@ A comment earns its place only by adding something the name, signature, and type
 
 ### Necessity test
 
-Before adding or keeping a comment, ask: "Would a reader who has read the entire codebase (including related files and documentation) still need this information?" If no, remove it. If the behavior is evident from the code, it is redundant. If the same fact is documented elsewhere, reference it instead of repeating it. Keep only what explains why, never what.
+Before adding or keeping a comment, ask: "Would a reader who has read the entire codebase still need this?" If no, remove it. If the same fact is documented elsewhere, reference it instead of repeating it.
 
 When in doubt, err on the side of fewer comments. Code should be self-documenting through clear names and structure.

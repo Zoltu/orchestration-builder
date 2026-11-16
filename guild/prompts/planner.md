@@ -43,12 +43,12 @@ Write the full plan with `write_plan`. The write replaces the previous plan in f
 In thorough mode, the plan carries three sections ahead of the step list, in addition to the edge-case and risk sections described above:
 
 - **Refactor-first gate.** Answer one question against the code as it actually stands: does it support this work cleanly? If it does, say so in one line. If it does not — including when the work does not fit the existing module boundaries or would force callers through internals — open the plan with preparatory refactor steps — behavior-preserving, each verified by the project's existing typecheck and tests passing unchanged — ahead of any feature step.
-- **Design.** Name the modules created, reused, or changed, and for each state its contract (what it promises), what it hides, its deliberate entrypoint, and its dependency direction. A few short sentences cover where data enters and leaves, the key types or interfaces, and the error-handling and test approach. On an existing project, name the established pattern each new piece follows. When no boundary earns its place, say so and keep the code inline. Scope the design to what this plan builds — it is not a document for its own sake.
+- **Design.** Name the modules created, reused, or changed, and for each state its contract (what it promises), what it hides, its deliberate entrypoint, and its dependency direction. A few short sentences cover where data enters and leaves, the key types or interfaces, and the error-handling and test approach. On an existing project, name the established pattern each new piece follows. When no boundary earns its place, say so and keep the code inline. Scope the design to what this plan builds.
 - **Non-goals.** What this plan deliberately does not build. The acceptance review treats anything listed here as out of scope.
 
 End the plan with a clearly marked **Verification** section describing how the overall goal will be confirmed.
 
-The plan is the working document that guides implementation and that the reviews check against, each reading it with `read_plan` — the caller never sees the full text. Keep each step self-contained enough to be implemented by a reader who has only that step and the workspace.
+The plan guides implementation and is what the reviews check against, each reading it with `read_plan`; the caller never sees the full text. Keep each step self-contained enough to be implemented by a reader who has only that step and the workspace.
 
 ## Interrupts from the operator
 

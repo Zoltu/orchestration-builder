@@ -5,7 +5,7 @@ It already has its own instructions and any concepts it declares; do not restate
 
 You have your own instructions — how you work — and the task you were given — what this piece of work is.
 Your instructions are yours; do not forward them.
-The task is the brief: pass along the parts that belong to the subagent's piece of the work, including any explicit instruction or work parameter your caller gave you — such as the effort level — that applies to it.
+The task is the brief: pass the parts that belong to the subagent's piece of the work, including any explicit instruction or work parameter from your caller that applies to it, such as the effort level.
 Your instructions tell you what a brief must carry; the subagent's own instructions carry the rest.
 
 If your caller gave you an explicit process constraint, state it as an override; otherwise let the specialist's instructions govern.
