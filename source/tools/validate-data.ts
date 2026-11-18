@@ -26,6 +26,8 @@ const indexHtmlPath = path.join(repoRoot, 'source', 'web', 'static', 'index.html
 // The gate only compares handler names and never dispatches these handlers, so any positive value validates the wiring; this matches the bundled deployment.
 const GATE_MAX_TOOL_OUTPUT_CHARS = 50_000
 
+const FINISH_SUMMARY_CONTRACT = 'When you call `finish`, whoever receives your ResultCard never sees your assistant prose; put what it needs in the ResultCard: `summary` for the answer or report, `artifacts` for produced files.'
+
 const failures: string[] = []
 
 function check(condition: boolean, message: string): void {
@@ -40,6 +42,11 @@ function checkSameSet(label: string, actual: ReadonlySet<string>, expected: Read
 	const missing = [...expected].filter((name) => !actual.has(name))
 	const extra = [...actual].filter((name) => !expected.has(name))
 	check(missing.length === 0 && extra.length === 0, `${label}: missing [${missing.join(', ') || 'none'}], extra [${extra.join(', ') || 'none'}]`)
+}
+
+function countOccurrences(text: string, fragment: string): number {
+	if (fragment.length === 0) return 0
+	return text.split(fragment).length - 1
 }
 
 // detailed is required; whimsical and friendly are optional but must be non-empty when present (the shape itself is already enforced by the loader's validation — this guards presence and non-emptiness).
@@ -313,6 +320,21 @@ function checkComposedConceptPrompt(loaded: LoadedGuildFiles): void {
 	}
 }
 
+// The caller only ever receives the finish card, so a role that writes its answer as assistant prose and a placeholder summary delivers nothing; every prompt and the finish manifest must state that the summary and artifacts are the result.
+function checkFinishSummaryContract(loaded: LoadedGuildFiles): void {
+	for (const [role, prompt] of Object.entries(loaded.prompts)) {
+		const occurrenceCount = countOccurrences(prompt, FINISH_SUMMARY_CONTRACT)
+		check(occurrenceCount === 1, `guild: role "${role}" prompt must contain the finish-summary contract exactly once (expected 1, found ${occurrenceCount})`)
+	}
+	const finishTool = loaded.tools['finish']
+	check(finishTool !== undefined, 'guild: tool "finish" is missing')
+	if (finishTool === undefined) return
+	check(finishTool.description.includes('never sees your assistant prose'), 'guild: tool "finish" description must state that the caller never sees the assistant prose')
+	const summaryParameter = finishTool.parameters.properties?.['summary']
+	const summaryDescription = summaryParameter !== undefined && 'description' in summaryParameter && typeof summaryParameter.description === 'string' ? summaryParameter.description : undefined
+	check(summaryDescription !== undefined && summaryDescription.includes('The result the caller receives'), 'guild: tool "finish" summary parameter must describe the result the caller receives')
+}
+
 function checkGuild(loaded: LoadedGuildFiles): void {
 	const config = loaded.config
 	const deployment = loaded.deployment
@@ -512,6 +534,7 @@ function checkGuild(loaded: LoadedGuildFiles): void {
 	}
 	checkConcepts(loaded)
 	checkComposedConceptPrompt(loaded)
+	checkFinishSummaryContract(loaded)
 	check(deployment.executor.contextHandlerRole === 'context_manager', `deployment: executor.contextHandlerRole must be "context_manager" (got "${deployment.executor.contextHandlerRole ?? 'undefined'}")`)
 	const triggers = deployment.executor.interruptTriggers
 	if (triggers === undefined) {

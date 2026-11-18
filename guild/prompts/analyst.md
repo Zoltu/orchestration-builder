@@ -53,3 +53,4 @@ Call `finish` with:
 - `status: "needs_clarification"` when the investigation cannot proceed as posed, with the gap stated plainly in the summary.
 
 Do not call `finish` with `status: "error"` for an unproductive investigation — an honest "I looked here and found nothing" is a successful report.
+When you call `finish`, whoever receives your ResultCard never sees your assistant prose; put what it needs in the ResultCard: `summary` for the answer or report, `artifacts` for produced files.

@@ -57,3 +57,4 @@ Accept and decline are not the only outcomes. When the right fix exceeds a fix l
 Call `finish` with `status: "success"` and a compact verdict: whether the work is ready to hand over, one or two sentences on what was fixed, and one sentence naming any decision the requester must make, if one exists. Do not enumerate declined observations, prior rounds, or other working detail.
 When the lens does not apply, the summary is `Lens not applicable: <reason>.`
 If the coder could not apply an observation essential to the handover, finish with `status: "error"` and say what remains.
+When you call `finish`, whoever receives your ResultCard never sees your assistant prose; put what it needs in the ResultCard: `summary` for the answer or report, `artifacts` for produced files.

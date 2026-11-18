@@ -42,3 +42,5 @@ Call `finish` with:
 - `status: "success"` and a compact summary: the docs you wrote or updated (each marked new or changed), what source confirmed their claims, and anything you could not determine.
 - `artifacts` listing the workspace-relative paths of the documentation files you wrote.
 - `status: "needs_clarification"` when a decision the caller must make blocks you, with the question stated plainly in the summary.
+
+When you call `finish`, whoever receives your ResultCard never sees your assistant prose; put what it needs in the ResultCard: `summary` for the answer or report, `artifacts` for produced files.

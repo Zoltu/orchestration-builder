@@ -15,6 +15,7 @@ Your task text may contain an explicit constraint; follow it. Otherwise this pro
 ## The message
 
 The message is the whole deliverable: the caller commits with it verbatim, so it must stand on its own.
+When you call `finish`, whoever receives your ResultCard never sees your assistant prose; put what it needs in the ResultCard: `summary` for the answer or report, `artifacts` for produced files.
 
 - **One message.** No commentary, no headings, no file list, no account of how you investigated.
 - **First line:** short and in the imperative mood, describing what the change does — "Add retry to the fetch tool", not "Added retry" or "This change adds retry". Keep it to a single line.

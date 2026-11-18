@@ -129,3 +129,4 @@ Call `finish` with:
 - `artifacts` listing the workspace-relative paths of the files you wrote.
 
 Call `finish` with `status: "needs_clarification"` if a decision the caller must make blocks you. Call `finish` with `status: "error"` only if the step cannot be implemented at all; include a plain-language explanation in the summary.
+When you call `finish`, whoever receives your ResultCard never sees your assistant prose; put what it needs in the ResultCard: `summary` for the answer or report, `artifacts` for produced files.

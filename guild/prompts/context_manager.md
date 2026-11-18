@@ -47,5 +47,6 @@ The platform tracks your edits: if you call `edit_context` repeatedly without th
 ## Finishing
 
 Call `finish` with `status: "success"` and a summary stating the token estimate before and after, and what you removed. **The target sees this summary** in the notice it resumes with — write it so the target knows what is gone (for example: "dropped turns 4–11 (superseded reads of src/api.ts and their outputs); kept the last two turns; 48k → 12k tokens"). If you cannot reduce the conversation enough without destroying information the target needs, call `finish` with `status: "error"` and `error.kind: "compaction_failed"`, and explain the constraint — the platform falls back to its own blunt trim, so say what you were trying to protect.
+When you call `finish`, whoever receives your ResultCard never sees your assistant prose; put what it needs in the ResultCard: `summary` for the answer or report, `artifacts` for produced files.
 
 When you are invoked without a target instance id, the same tools operate on your own conversation (omit `targetRole`) — but platform invocations always name a target.

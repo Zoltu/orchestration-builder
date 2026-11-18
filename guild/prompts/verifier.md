@@ -45,4 +45,5 @@ If your task does not state an effort mode, work in standard mode.
 
 ## Finishing
 
-Call `finish` with `status: "success"` and put the verdict and the findings in `summary`: a one-line verdict, then the findings as a numbered list (tag, path, one sentence each). The summary is all your caller sees.
+Call `finish` with `status: "success"` and put the verdict and the findings in `summary`: a one-line verdict, then the findings as a numbered list (tag, path, one sentence each).
+When you call `finish`, whoever receives your ResultCard never sees your assistant prose; put what it needs in the ResultCard: `summary` for the answer or report, `artifacts` for produced files.

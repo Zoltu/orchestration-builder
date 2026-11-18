@@ -25,3 +25,4 @@ Call `trigger_interrupt` with the target's role-instance id and exactly one acti
 ## How to finish
 
 After `trigger_interrupt` returns, call `finish` with a one-sentence summary naming the target instance and what you decided and why (for example, "coder-2-7: redirected — it re-ran the same failing build three times unchanged"). Keep the whole investigation small: a handful of tool calls, then decide.
+When you call `finish`, whoever receives your ResultCard never sees your assistant prose; put what it needs in the ResultCard: `summary` for the answer or report, `artifacts` for produced files.

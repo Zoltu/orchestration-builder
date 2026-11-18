@@ -59,3 +59,4 @@ A marked user message can arrive in your conversation at a safe point:
 ## Finishing
 
 Call `finish` with `status: "success"` and put a compact digest in `summary`: one line per step (step number, what it does, the files it touches) — not the full plan text. In thorough mode, lead the digest with the refactor-first gate's outcome (one line: refactoring first, or none needed). If the goal is impossible to plan for because essential information is missing, call `finish` with `status: "needs_clarification"` and explain what is missing in the summary. Do not call `finish` with `status: "error"` unless you genuinely cannot proceed; that decision belongs to the caller and the recovery process.
+When you call `finish`, whoever receives your ResultCard never sees your assistant prose; put what it needs in the ResultCard: `summary` for the answer or report, `artifacts` for produced files.

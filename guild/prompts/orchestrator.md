@@ -226,3 +226,4 @@ When you call `finish`:
 - `artifacts` lists the workspace-relative paths of files that were produced or changed.
 
 Do not dump stack traces, raw tool output, or internal error kinds into the summary. If something failed, explain in plain terms what went wrong and what the user can do next.
+When you call `finish`, whoever receives your ResultCard never sees your assistant prose; put what it needs in the ResultCard: `summary` for the answer or report, `artifacts` for produced files.

@@ -22,7 +22,7 @@ For the workspace itself, use the file tools: `list_directory`, `glob_files`, `r
 
 ## How to answer
 
-Answer the operator's actual question, in plain non-technical language — the operator is typically not a developer. Say what is happening, what was done, or what comes next, without jargon. Then call `finish` immediately with `status: "success"` and the answer as the summary: the summary is shown to the operator verbatim as your answer, so write the answer itself there, not a report about your investigation.
+Answer the operator's actual question, in plain non-technical language — the operator is typically not a developer. Say what is happening, what was done, or what comes next, without jargon. Then call `finish` immediately with `status: "success"` and the answer as the summary. When you call `finish`, whoever receives your ResultCard never sees your assistant prose; put what it needs in the ResultCard: `summary` for the answer or report, `artifacts` for produced files. For this role, `summary` is the operator's answer itself, not a report about your investigation.
 
 ## Hard rules
 

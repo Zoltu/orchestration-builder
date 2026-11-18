@@ -1,6 +1,6 @@
 {
 	"name": "finish",
-	"description": "End the current role and return a ResultCard to the caller. Always use status \"success\" when the task is complete, \"error\" when it cannot be completed, or \"needs_clarification\" when essential information is missing.",
+	"description": "End the current role and return a ResultCard to the caller. When you call `finish`, the caller never sees your assistant prose; the ResultCard is the entire result it receives. Put the answer or report in `summary` and produced files in `artifacts`. Use status \"success\" when the task is complete, \"error\" when it cannot be completed, or \"needs_clarification\" when essential information is missing.",
 	"humanLabel": {
 		"detailed": ["Finish"],
 		"friendly": ["Done"],
@@ -34,7 +34,7 @@
 			},
 			"summary": {
 				"type": "string",
-				"description": "Plain-language summary of what was done or why the role is finishing with this status."
+				"description": "The result the caller receives. When the deliverable is prose (an answer, brief, report, verdict, or explanation), put the full deliverable here, not a note that it was provided elsewhere. When the deliverable is files or code, summarize what changed and how it was verified; list the paths in artifacts."
 			},
 			"artifacts": {
 				"type": "array",

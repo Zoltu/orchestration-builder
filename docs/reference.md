@@ -18,8 +18,8 @@ The executor is the minimal runtime that runs the small target model against the
    - Parse content, reasoning, and tool calls.
    - Log the request/response to `log.jsonl`.
    - Dispatch each tool call (validate against the role's allowed tools, execute, append the result).
-   - If the role calls `finish`, finalize and return the result card to the parent.
-   - If the response has no tool calls, treat it as an implicit `finish`.
+   - If the role calls `finish`, finalize and return the result card to the parent; the parent/result surface receives the card's `summary` and `artifacts`, not the role's assistant prose.
+   - If the response has no tool calls, treat it as an implicit success `finish` whose content becomes the summary; this is the only path on which assistant prose becomes a ResultCard `summary`; the separate `ask_human` fallback remains the question-card path.
 
 3. **Completion or suspension.** The run ends when the entry role calls `finish` or a root-level error occurs that no parent can handle. A model-provider failure instead suspends the run: the failed call is not turned into a result card or a role terminal, the executor writes the suspension checkpoint and a `suspended` meta, and the run waits for resume or termination (see "Provider failures and suspension"). The run status vocabulary is `running`, `suspended`, and the terminal statuses `success`, `error`, `needs_clarification`, and `interrupted`; `suspended` is a resumable pause, deliberately not terminal, so continuations, queue settlement, and result surfaces cannot treat it as a finished task. The executor does not enforce a wall-clock or tool-call cap; run termination is the deployment container's job (see [`docs/architecture.md`](architecture.md) "Run termination"). The executor writes `meta.json` and `log.jsonl`.
 
@@ -228,7 +228,7 @@ Continuation is deliberately unbounded: a parent can continue a role repeatedly,
 
 ### `finish`
 
-Ends the current role and returns a result card. Parameters: `status` (`"success"`/`"error"`/`"needs_clarification"`), `summary` (non-empty string), `artifacts` (array, optional), `error` (object, optional). The entry role's `finish` ends the run.
+Ends the current role and returns a result card. Parameters: `status` (`"success"`/`"error"`/`"needs_clarification"`), `summary` (non-empty string), `artifacts` (array, optional), `error` (object, optional). The entry role's `finish` ends the run. The parent/result surface receives the card's `summary` and `artifacts`, not the role's assistant prose; a response with no tool calls is an implicit success whose content becomes the summary.
 
 ### `context_info`
 

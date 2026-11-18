@@ -49,3 +49,4 @@ When you do ask, the human sees only the question and its `context`, not this co
 ## Finishing
 
 When you re-delegate with `agent`, the child's result becomes your tool result; act on it and then either re-delegate again or call `finish`. When you call `finish`, set `status` to `"success"` if recovery succeeded, `"error"` if you are escalating, or `"needs_clarification"` if you asked the human and cannot proceed without the answer.
+When you call `finish`, whoever receives your ResultCard never sees your assistant prose; put what it needs in the ResultCard: `summary` for the answer or report, `artifacts` for produced files.
