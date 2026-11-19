@@ -34,12 +34,18 @@ export const ALLOWED_TAGS: ReadonlySet<string> = new Set([
 	'a', 'span', 'table', 'thead', 'tbody', 'tr', 'th', 'td',
 ])
 
-// Attributes each allowed tag may carry. `class` is permitted only on `code`, `pre`, and `span` so `highlight.js` token classes and `showdown`'s `language-…` code classes survive; class values are CSS-only and not executable. `a` may carry `href` and `title` only. Every other attribute on every other tag is stripped, which removes every `on*` event handler, `style`, and `srcset` by default.
-export const ALLOWED_ATTRIBUTES: { a: ReadonlySet<string>; code: ReadonlySet<string>; pre: ReadonlySet<string>; span: ReadonlySet<string> } = {
+// Attributes each allowed tag may carry.
+// `class` is permitted only on `code`, `pre`, and `span` so `highlight.js` token classes and `showdown`'s `language-…` code classes survive; class values are CSS-only and not executable.
+// `a` may carry `href` and `title` only.
+// `ol` may carry `start` because a list's literal first marker is inert numbering data: it cannot execute or load anything, and dropping it would silently renumber an ordered list that starts at a number other than 1.
+// A `start` value must be a decimal integer string; leading zeros are accepted because browsers parse `04` as 4.
+// Every other attribute on every other tag is stripped, which removes every `on*` event handler, `style`, and `srcset` by default.
+export const ALLOWED_ATTRIBUTES: { a: ReadonlySet<string>; code: ReadonlySet<string>; pre: ReadonlySet<string>; span: ReadonlySet<string>; ol: ReadonlySet<string> } = {
 	a: new Set(['href', 'title']),
 	code: new Set(['class']),
 	pre: new Set(['class']),
 	span: new Set(['class']),
+	ol: new Set(['start']),
 }
 
 // URL schemes a rendered link may target. `http`, `https`, and `mailto` are the only absolute schemes permitted; `javascript:`, `data:`, `vbscript:`, and anything else that could execute or smuggle markup are rejected. Relative URLs, anchors, and protocol-relative URLs (no scheme) pass through.
@@ -60,9 +66,13 @@ function isAllowedTag(tag: string): boolean {
 }
 
 function isAllowedAttribute(tag: string, name: string): boolean {
-	if (tag !== 'a' && tag !== 'code' && tag !== 'pre' && tag !== 'span') return false
+	if (tag !== 'a' && tag !== 'code' && tag !== 'pre' && tag !== 'span' && tag !== 'ol') return false
 	if (name.slice(0, 2) === 'on') return false
 	return ALLOWED_ATTRIBUTES[tag].has(name)
+}
+
+function isDecimalIntegerString(value: string): boolean {
+	return /^\d+$/.test(value)
 }
 
 // A URL is safe when it has no scheme (relative, anchor, or protocol-relative) or its scheme is on the allowlist. Leading and embedded control characters (tab, newline, NUL — the bytes browsers strip before resolving a scheme) are removed before the scheme is read, so `java\tscript:` cannot smuggle past the check. The original value is what gets rendered when the URL is deemed safe; the control-stripped copy is used only to make the decision.
@@ -97,6 +107,7 @@ function sanitizeNodeInto(out: HtmlNode[], node: unknown): void {
 			const value = sourceAttributes[name]
 			if (typeof value !== 'string') continue
 			if (lowerName === 'href' && !isSafeUrl(value)) continue
+			if (lowerName === 'start' && !isDecimalIntegerString(value)) continue
 			attributes[lowerName] = value
 		}
 	}

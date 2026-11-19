@@ -9,4 +9,16 @@ describe('vendored showdown patch', () => {
 		expect(html).not.toContain('¨C')
 		expect(html.match(/<em>/g)?.length).toBe(19)
 	})
+
+	test('emits a start attribute for an ordered list whose first marker is not 1', () => {
+		const converter = new showdown.Converter({ tables: true, strikethrough: true, noHeaderId: true })
+		expect(converter.makeHtml('4. Four\n5. Five')).toContain('<ol start="4">')
+	})
+
+	test('emits a bare ol for an ordered list starting at 1', () => {
+		const converter = new showdown.Converter({ tables: true, strikethrough: true, noHeaderId: true })
+		const html = converter.makeHtml('1. One\n2. Two')
+		expect(html).toContain('<ol>')
+		expect(html).not.toContain('start=')
+	})
 })

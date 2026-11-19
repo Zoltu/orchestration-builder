@@ -82,12 +82,17 @@ describe('allowlist shape', () => {
 		}
 	})
 
-	test('permits class only on code, pre, and span; href+title only on a', () => {
+	test('permits class only on code, pre, and span; href+title only on a; start only on ol', () => {
 		expect(ALLOWED_ATTRIBUTES.a.has('href')).toBe(true)
 		expect(ALLOWED_ATTRIBUTES.a.has('title')).toBe(true)
 		expect(ALLOWED_ATTRIBUTES.code.has('class')).toBe(true)
 		expect(ALLOWED_ATTRIBUTES.pre.has('class')).toBe(true)
 		expect(ALLOWED_ATTRIBUTES.span.has('class')).toBe(true)
+		expect([...ALLOWED_ATTRIBUTES.ol]).toEqual(['start'])
+		for (const [tag, attrs] of Object.entries(ALLOWED_ATTRIBUTES)) {
+			if (tag === 'ol') continue
+			expect(attrs.has('start')).toBe(false)
+		}
 	})
 
 	test('does not permit any on* handler, style, or src on any tag', () => {
@@ -202,6 +207,36 @@ describe('sanitizeNodes', () => {
 		expect(sanitizeNodes(nodes)).toEqual([element('td', {}, [text('1')])])
 	})
 
+	test('keeps the start attribute on an ordered list', () => {
+		const nodes = [element('ol', { start: '4' }, [element('li', {}, [text('Four')])])]
+		expect(sanitizeNodes(nodes)).toEqual(nodes)
+	})
+
+	test('accepts leading zeros in an ordered list start', () => {
+		const nodes = [element('ol', { start: '04' }, [element('li', {}, [text('Four')])])]
+		expect(sanitizeNodes(nodes)).toEqual(nodes)
+	})
+
+	test('preserves zero and very large digit strings as ordered list starts', () => {
+		const nodes = [
+			element('ol', { start: '0' }, [element('li', {}, [text('Zero')])]),
+			element('ol', { start: '999999999999999999999' }, [element('li', {}, [text('Large')])]),
+		]
+		expect(sanitizeNodes(nodes)).toEqual(nodes)
+	})
+
+	test('strips extra ordered list attributes while keeping start, and strips li value', () => {
+		const nodes = [element('ol', { start: '4', class: 'x', style: 'color:red', onclick: 'alert(1)' }, [element('li', { value: '5' }, [text('Four')])])]
+		expect(sanitizeNodes(nodes)).toEqual([element('ol', { start: '4' }, [element('li', {}, [text('Four')])])])
+	})
+
+	test('drops an invalid start but keeps the ordered list and its children', () => {
+		for (const start of ['four', '4.5', '+4', '-4', ' 4', '4px', '']) {
+			const nodes = [element('ol', { start }, [element('li', {}, [text('Four')])])]
+			expect(sanitizeNodes(nodes)).toEqual([element('ol', {}, [element('li', {}, [text('Four')])])])
+		}
+	})
+
 	test('does not throw on malformed nodes', () => {
 		expect(sanitizeNodes([])).toEqual([])
 		expect(sanitizeNodes([{ type: 'text', value: 123 }])).toEqual([])
@@ -228,6 +263,11 @@ describe('htmlNodesToVnodes', () => {
 	test('passes attributes through as the vnode props', () => {
 		const tree = [element('a', { href: 'https://example.com', title: 't' }, [text('link')])]
 		expect(htmlNodesToVnodes(tree, fakeH)).toEqual([{ tag: 'a', props: { href: 'https://example.com', title: 't' }, children: ['link'] }])
+	})
+
+	test('carries an ordered list start into vnode props', () => {
+		const sanitized = sanitizeNodes([element('ol', { start: '4' }, [element('li', {}, [text('Four')])])])
+		expect(htmlNodesToVnodes(sanitized, fakeH)).toEqual([{ tag: 'ol', props: { start: '4' }, children: [{ tag: 'li', props: {}, children: ['Four'] }] }])
 	})
 
 	test('renders a highlighted code block as nested vnodes with classes', () => {
