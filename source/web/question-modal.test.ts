@@ -169,6 +169,31 @@ describe('QuestionModal', () => {
 		expect(defined(allByTag(form, 'button')[0], 'button').props.disabled).toBe(false)
 	})
 
+	test('the answer textarea is controlled when the caller supplies a value and input handler', () => {
+		const onAnswerInput = () => undefined
+		const modal: Vnode = QuestionModal(fakeH, { question, runLabel: 'run-1', renderMarkdown: fakeRenderMarkdown, onSubmit: () => undefined, answerValue: 'draft answer', onAnswerInput })
+		const form = defined(allByTag(modal, 'form').find((f) => f.props.class === 'question-modal-form'), 'form')
+		const textarea = defined(byTag(form, 'textarea')[0], 'textarea')
+		expect(textarea.props.value).toBe('draft answer')
+		expect(textarea.props.oninput).toBe(onAnswerInput)
+	})
+
+	test('the answer textarea stays uncontrolled when only a value is supplied', () => {
+		const modal: Vnode = QuestionModal(fakeH, { question, runLabel: 'run-1', renderMarkdown: fakeRenderMarkdown, onSubmit: () => undefined, answerValue: 'draft answer' })
+		const form = defined(allByTag(modal, 'form').find((f) => f.props.class === 'question-modal-form'), 'form')
+		const textarea = defined(byTag(form, 'textarea')[0], 'textarea')
+		expect('value' in textarea.props).toBe(false)
+		expect('oninput' in textarea.props).toBe(false)
+	})
+
+	test('the answer textarea stays uncontrolled when no value is supplied', () => {
+		const modal: Vnode = QuestionModal(fakeH, { question, runLabel: 'run-1', renderMarkdown: fakeRenderMarkdown, onSubmit: () => undefined })
+		const form = defined(allByTag(modal, 'form').find((f) => f.props.class === 'question-modal-form'), 'form')
+		const textarea = defined(byTag(form, 'textarea')[0], 'textarea')
+		expect('value' in textarea.props).toBe(false)
+		expect('oninput' in textarea.props).toBe(false)
+	})
+
 	test('groups the actions in a container after the full-width textarea', () => {
 		const modal: Vnode = QuestionModal(fakeH, { question, runLabel: 'run-1', renderMarkdown: fakeRenderMarkdown, onSubmit: () => undefined, onClose: () => undefined, onTerminate: () => undefined })
 		const form = defined(allByTag(modal, 'form').find((f) => f.props.class === 'question-modal-form'), 'form')

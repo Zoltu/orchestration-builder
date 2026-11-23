@@ -63,19 +63,37 @@ import type { QueueItemLike } from './queue-panel.js'
 import type { PendingQuestion, QuestionPrompt } from './question-prompt.js'
 import type { StreamClient, StreamDeltaMessage } from './stream-client.js'
 import type { BuildInfo } from './build-info.js'
-import { COMPOSE_DRAFT_STORAGE_PREFIX, composeDraftMode, composeDraftModesEqual, createComposeDraftStore, createLocalStorageTextStore, resolveComposeDraft } from './compose-draft.js'
-import type { ComposeDraft, ComposeDraftMode, ComposeDraftStore } from './compose-draft.js'
+import { FORM_DRAFT_STORAGE_PREFIX, LEGACY_FORM_DRAFT_STORAGE_PREFIXES, composeDraftMode, composeDraftModesEqual, createDraftStore, createLocalStorageTextStore, resolveComposeDraft } from './form-drafts.js'
+import type { ComposeDraft, ComposeDraftMode } from './form-drafts.js'
 
-// Accessing `window.localStorage` itself throws when the browser has blocked storage for the page, which is an exceptional state rather than a checkable one; falling back to a null-backed store keeps the compose form usable with persistence disabled.
-function browserComposeDraftStore(): ComposeDraftStore {
+// Accessing `window.localStorage` itself throws when the browser has blocked storage for the page, which is an exceptional state rather than a checkable one; falling back to null keeps the form usable with persistence disabled.
+function safeLocalStorage(): Storage | null {
 	try {
-		return createComposeDraftStore({ textStore: createLocalStorageTextStore(window.localStorage, COMPOSE_DRAFT_STORAGE_PREFIX) })
+		return window.localStorage
 	} catch {
-		return createComposeDraftStore({ textStore: createLocalStorageTextStore(null, COMPOSE_DRAFT_STORAGE_PREFIX) })
+		return null
 	}
 }
 
-const composeDraftStore = browserComposeDraftStore()
+// The previous release keyed each draft by target under a now-unreachable prefix, and stale drafts should not linger in the operator's browser, so prune them once at startup; a failure here is best-effort and must not block boot.
+function clearLegacyDraftKeys(storage: Storage): void {
+	try {
+		for (const prefix of LEGACY_FORM_DRAFT_STORAGE_PREFIXES) {
+			for (let index = storage.length - 1; index >= 0; index -= 1) {
+				const key = storage.key(index)
+				if (key === null) continue
+				if (!key.startsWith(prefix)) continue
+				storage.removeItem(key)
+			}
+		}
+	} catch {
+		return
+	}
+}
+
+const localStorageForDrafts = safeLocalStorage()
+if (localStorageForDrafts !== null) clearLegacyDraftKeys(localStorageForDrafts)
+const formDraftStore = createDraftStore({ textStore: createLocalStorageTextStore(localStorageForDrafts, FORM_DRAFT_STORAGE_PREFIX) })
 
 // --- Application state -----------------------------------------------------
 // The single state object every action threads. The wire shapes below mirror the server contracts (source/web/render.ts) but live here because the static bundle cannot import from the server modules; every field a poll fills in is re-guarded at its fetch's ingress action.
@@ -275,7 +293,7 @@ export interface ApplicationState {
 	flowRefreshPending: boolean
 	// Per-row expansion for the merged history screen, keyed by run id or queue item id, so the full task/result of several rows can be open at once.
 	expandedRowIds: Record<string, boolean>
-	// The compose textarea's controlled value. It is the single source the submit path reads, so a failed submission never loses the operator's text, and it is persisted as a per-mode draft (see composeDraftStore).
+	// The compose textarea's controlled value. It is the single source the submit path reads, so a failed submission never loses the operator's text, and it is persisted as a per-type draft (see formDraftStore).
 	composeTask: string
 	// The continuation pending on the compose screen, or null for a plain new task. Set by the History row's or result modal's Continue button; cleared by the reference block's Cancel and after a successful submit.
 	continuation: ContinuationReferenceData | null
@@ -287,6 +305,9 @@ export interface ApplicationState {
 	// The single question-prompt controller. `questionPromptOpenKey` is the prompt currently shown (live or parked); `questionPromptSuppressedKeys` is the bounded set of keys the operator dismissed or the app handled (answer in flight or landed, termination), so a refetched still-pending prompt does not reopen while a different key can still auto-open.
 	questionPromptOpenKey: string | null
 	questionPromptSuppressedKeys: string[]
+	// The answer textarea's controlled value and the prompt key it belongs to. The key swaps in the stored draft when a different prompt opens while keeping the in-memory text when the same prompt is reopened; closing retains both so the text survives.
+	questionAnswerKey: string | null
+	questionAnswerText: string
 	// Per-run-view modal state. The result modal opens on a watched run's completion; `resultShownForRun` dedups the auto-open across the polls that follow a completion. The interrupt modal opens only from the stage controls.
 	resultModalOpen: boolean
 	resultShownForRun: string | null
@@ -599,7 +620,7 @@ function autoOpenQuestionPrompt(state: ApplicationState): ApplicationState {
 	})
 	const reconciled = openKey === state.questionPromptOpenKey ? state : { ...state, questionPromptOpenKey: openKey }
 	const prompt = deriveCurrentQuestionPrompt(reconciled)
-	if (prompt === null) return reconciled
+	if (prompt === null) return withQuestionAnswerDraft(reconciled)
 	const shouldOpen = shouldAutoOpenQuestionPrompt({
 		prompt,
 		screen: reconciled.screen,
@@ -607,14 +628,28 @@ function autoOpenQuestionPrompt(state: ApplicationState): ApplicationState {
 		openKey: reconciled.questionPromptOpenKey,
 		suppressedKeys: reconciled.questionPromptSuppressedKeys,
 	})
-	if (!shouldOpen) return reconciled
-	return { ...reconciled, questionPromptOpenKey: prompt.key }
+	if (!shouldOpen) return withQuestionAnswerDraft(reconciled)
+	return withQuestionAnswerDraft({ ...reconciled, questionPromptOpenKey: prompt.key })
 }
 
 // Rolls a failed answer/terminate back out of the suppression set and reopens its prompt if nothing else was open.
 function rollbackFailedQuestionPrompt(state: ApplicationState, promptKey: string): ApplicationState {
 	const rolled = rollbackQuestionPromptHandling({ promptKey, openKey: state.questionPromptOpenKey, suppressedKeys: state.questionPromptSuppressedKeys })
-	return { ...state, questionPromptOpenKey: rolled.openKey, questionPromptSuppressedKeys: rolled.suppressedKeys }
+	return withQuestionAnswerDraft({ ...state, questionPromptOpenKey: rolled.openKey, questionPromptSuppressedKeys: rolled.suppressedKeys })
+}
+
+// The open prompt owns the answer textarea, so opening a different prompt swaps in that question's stored draft (or clears the box); a key match keeps the in-memory text so a failed answer reopens the same prompt with what the operator typed.
+function withQuestionAnswerDraft(state: ApplicationState): ApplicationState {
+	const key = state.questionPromptOpenKey
+	if (key === null || state.questionAnswerKey === key) return state
+	return { ...state, questionAnswerKey: key, questionAnswerText: formDraftStore.loadAnswer(key) ?? '' }
+}
+
+// An accepted answer retires the draft it submitted; a newer question's text is left alone when the keys differ, mirroring the store's key-matched clear.
+function clearQuestionAnswerDraft(state: ApplicationState, questionKey: string): ApplicationState {
+	formDraftStore.clearAnswer(questionKey)
+	if (state.questionAnswerKey !== questionKey) return state
+	return { ...state, questionAnswerKey: null, questionAnswerText: '' }
 }
 
 // --- Custom subscriptions --------------------------------------------------
@@ -1288,11 +1323,7 @@ function RemoveQueueItem(state: ApplicationState, itemId: unknown): ActionReturn
 function SubmitQueueAnswer(itemId: string, promptKey: string) {
 	return function SubmitAnswerForQueueItem(state: ApplicationState, event: Event): ActionReturn {
 		event.preventDefault()
-		const target = event.target
-		if (!(target instanceof HTMLFormElement)) return state
-		const textarea = target.querySelector('textarea')
-		if (!(textarea instanceof HTMLTextAreaElement)) return state
-		const answer = textarea.value
+		const answer = state.questionAnswerText
 		if (answer === '') return state
 		return [
 			// Suppress this key from the moment the request leaves: a queue read that still reports the item needs_input must not reopen the modal under the operator.
@@ -1381,8 +1412,9 @@ function GotQueueAfterAnswer(answeredItemId: string, promptKey: string) {
 			const rolled = rollbackFailedQuestionPrompt(state, promptKey)
 			return { ...rolled, queueAnswerPendingId: null, serverAvailable: true }
 		}
-		const openKey = state.questionPromptOpenKey === promptKey ? null : state.questionPromptOpenKey
-		const nextState = { ...state, queueAnswerPendingId: null, questionPromptOpenKey: openKey, serverAvailable: true }
+		const cleared = clearQuestionAnswerDraft(state, promptKey)
+		const openKey = cleared.questionPromptOpenKey === promptKey ? null : cleared.questionPromptOpenKey
+		const nextState = { ...cleared, queueAnswerPendingId: null, questionPromptOpenKey: openKey, serverAvailable: true }
 		return [nextState, Fetch({ url: 'api/queue', ok: ApplyAnsweredQueue(answeredItemId), fail: FetchFailed })]
 	}
 }
@@ -2293,12 +2325,12 @@ function currentComposeDraft(state: ApplicationState): ComposeDraft {
 
 // Best-effort persistence: the store's own reads and writes already swallow a blocked or malformed storage, so a failure here can never break the form.
 function persistComposeDraft(state: ApplicationState): void {
-	composeDraftStore.save(composeDraftModeForState(state), currentComposeDraft(state))
+	formDraftStore.saveCompose(composeDraftModeForState(state), currentComposeDraft(state))
 }
 
 // Entering a mode restores that mode's draft; a level the draft did not record keeps the current selection so the operator's last pick is not silently reset.
 function applyComposeDraft(state: ApplicationState, mode: ComposeDraftMode): ApplicationState {
-	const resolved = resolveComposeDraft(composeDraftStore.load(mode), currentComposeDraft(state))
+	const resolved = resolveComposeDraft(formDraftStore.loadCompose(mode), currentComposeDraft(state))
 	return {
 		...state,
 		composeTask: resolved.task,
@@ -2315,7 +2347,7 @@ function returnToAddComposeDraft(state: ApplicationState): ApplicationState {
 
 // Success clears only the draft it submitted from: the current mode is derived before the caller nulls out continuation/resumingRunId, and another mode's draft is left alone. A RerunTask success never calls this at all.
 function clearComposeDraft(state: ApplicationState, mode: ComposeDraftMode): ApplicationState {
-	composeDraftStore.clear(mode)
+	formDraftStore.clearCompose(mode)
 	if (!composeDraftModesEqual(composeDraftModeForState(state), mode)) return state
 	return { ...state, composeTask: '' }
 }
@@ -2661,14 +2693,19 @@ function DismissSuspendedActionNotice(state: ApplicationState): ApplicationState
 	return { ...state, suspendedActionNotice: null }
 }
 
+function UpdateQuestionAnswer(state: ApplicationState, event: Event): ApplicationState {
+	const target = event.target
+	if (!(target instanceof HTMLTextAreaElement)) return state
+	const key = state.questionPromptOpenKey
+	if (key === null) return state
+	formDraftStore.saveAnswer(key, target.value)
+	return { ...state, questionAnswerKey: key, questionAnswerText: target.value }
+}
+
 function SubmitAnswer(questionId: string, promptKey: string) {
 	return function SubmitAnswerForQuestion(state: ApplicationState, event: Event): ActionReturn {
 		event.preventDefault()
-		const target = event.target
-		if (!(target instanceof HTMLFormElement)) return state
-		const textarea = target.querySelector('textarea')
-		if (!(textarea instanceof HTMLTextAreaElement)) return state
-		const answer = textarea.value
+		const answer = state.questionAnswerText
 		if (answer === '') return state
 		return [
 			// Keep the prompt open and un-suppressed while the request is in flight; the response settles it (success suppresses and clears, failure leaves it open for retry).
@@ -2686,12 +2723,13 @@ function SubmitAnswer(questionId: string, promptKey: string) {
 function AnswerSent(promptKey: string) {
 	return function AnswerSentForPrompt(state: ApplicationState, payload: FetchResultPayload): ActionReturn {
 		const settled = settleLiveAnswerPrompt({ promptKey, ok: payload.ok, openKey: state.questionPromptOpenKey, suppressedKeys: state.questionPromptSuppressedKeys })
-		// A refused answer leaves the prompt open and un-suppressed so the operator can retry; only a successful response clears and suppresses it.
+		// A refused answer leaves the prompt open and un-suppressed so the operator can retry; only a successful response clears and suppresses it. A rollback may reopen a different prompt than the textarea currently holds, so re-resolve the draft for the reopened key.
 		if (!payload.ok) {
-			return { ...state, pendingAnswerId: null, questionPromptOpenKey: settled.openKey, questionPromptSuppressedKeys: settled.suppressedKeys, serverAvailable: true }
+			return withQuestionAnswerDraft({ ...state, pendingAnswerId: null, questionPromptOpenKey: settled.openKey, questionPromptSuppressedKeys: settled.suppressedKeys, serverAvailable: true })
 		}
 		// Refresh the pending list immediately so the answered question disappears without waiting for the next tick. An answered question ends a `needs_clarification` wait, which is a terminal status that deactivated the per-run poll; resetting the status to the non-terminal `unknown` reactivates that poll so the run view and flow model resume as the run continues, and completion can later fire the result modal. The next poll repopulates the real status from the run meta. The handled key stays suppressed, so a response that still carries the question cannot reopen the modal after this success clears the open key.
-		const reactivated: ApplicationState = { ...state, pendingAnswerId: null, questionPromptOpenKey: settled.openKey, questionPromptSuppressedKeys: settled.suppressedKeys, selectedRunStatus: 'unknown', serverAvailable: true }
+		const cleared = clearQuestionAnswerDraft(state, promptKey)
+		const reactivated: ApplicationState = { ...cleared, pendingAnswerId: null, questionPromptOpenKey: settled.openKey, questionPromptSuppressedKeys: settled.suppressedKeys, selectedRunStatus: 'unknown', serverAvailable: true }
 		const runId = state.selectedRunId
 		if (runId === null || runId === '') return [reactivated, Fetch({ url: 'api/questions', ok: GotQuestions, fail: FetchFailed })]
 		const [threadState, threadEffects] = splitActionResult(FetchTaskThread(runId)(reactivated))
@@ -2929,7 +2967,8 @@ function SuspendedDiagnosticsFailed(runId: string, token: number) {
 // The unified opener every prompt affordance calls, carrying the key of the prompt it resolved for its context. CTAs on the selected run resolve the current prompt; a queue row resolves its own parked item.
 function OpenQuestionPrompt(state: ApplicationState, key: unknown): ActionReturn {
 	if (typeof key !== 'string' || key === '') return state
-	return [{ ...state, questionPromptOpenKey: key, tooltip: null }, CancelTooltipDismiss()]
+	const opened = withQuestionAnswerDraft({ ...state, questionPromptOpenKey: key, tooltip: null })
+	return [opened, CancelTooltipDismiss()]
 }
 
 function OpenCurrentQuestionPrompt(state: ApplicationState): ActionReturn {
@@ -3755,7 +3794,7 @@ function ComposeScreen(state: ApplicationState): Vnode {
 			h('form', { class: { 'create-run-form': true, 'is-busy': disabled }, onsubmit: SubmitRun }, [
 				ContinuationReferenceBlock(state),
 				ResumeChip(state),
-				h('textarea', { name: 'task', value: state.composeTask, placeholder: composePlaceholder(resuming, state.continuation !== null, blocked), autocomplete: 'off', disabled: blocked, oninput: UpdateComposeTask, onkeydown: ComposeTaskKeydown }),
+				h('textarea', { name: 'task', value: state.composeTask, placeholder: composePlaceholder(resuming, state.continuation !== null, blocked), autocomplete: 'off', disabled, oninput: UpdateComposeTask, onkeydown: ComposeTaskKeydown }),
 				EffortLevelSelector(runEffort, disabled, state.savingEffort === true),
 				InvolvementLevelSelector(runInvolvement, disabled, state.savingInvolvement === true),
 				LoggingLevelSelector(runLogLevel, disabled, state.savingLogLevel === true),
@@ -4182,6 +4221,8 @@ function LiveQuestionModalForPrompt(state: ApplicationState, prompt: Extract<Que
 		renderMarkdown,
 		onSubmit: SubmitAnswer(prompt.questionId, prompt.key),
 		onClose: CloseQuestionPrompt,
+		answerValue: state.questionAnswerText,
+		onAnswerInput: UpdateQuestionAnswer,
 		answerPending: state.pendingAnswerId === prompt.questionId,
 		fixed: true,
 	})
@@ -4199,6 +4240,8 @@ function ParkedQuestionModalForPrompt(state: ApplicationState, prompt: Extract<Q
 		onSubmit: SubmitQueueAnswer(prompt.queueItemId, prompt.key),
 		onClose: CloseQuestionPrompt,
 		onTerminate: TerminateQueueItem(prompt.queueItemId),
+		answerValue: state.questionAnswerText,
+		onAnswerInput: UpdateQuestionAnswer,
 		answerPending: state.queueAnswerPendingId === prompt.queueItemId,
 		terminatePending: state.queueTerminatePendingId !== null,
 		fixed: true,
@@ -4332,7 +4375,7 @@ function isApplicationState(value: unknown): value is ApplicationState {
 		'flowModel', 'previousFlowModel', 'flowFeed', 'runListFeed', 'runListLoaded', 'queueLoaded', 'labelResolver', 'guildParticipants', 'build',
 		'flowTier', 'flowViewMode', 'sequenceRolesOnly', 'screen', 'pageVisible', 'flowRefreshPending', 'expandedRowIds', 'composeTask', 'continuation',
 		'resumingRunId', 'resumeSending', 'resumeNotice',
-		'questionPromptOpenKey', 'questionPromptSuppressedKeys', 'resultModalOpen', 'resultShownForRun', 'suspendedModalOpen', 'suspendedActionNotice', 'suspendedDiagnosticsOpen', 'suspendedDiagnosticsLoad', 'suspendedDiagnosticsRequestToken', 'resumeRunPendingId', 'pauseRequestPendingRunId', 'pauseRequestNotice', 'resultLoad', 'interruptModalOpen',
+		'questionPromptOpenKey', 'questionPromptSuppressedKeys', 'questionAnswerKey', 'questionAnswerText', 'resultModalOpen', 'resultShownForRun', 'suspendedModalOpen', 'suspendedActionNotice', 'suspendedDiagnosticsOpen', 'suspendedDiagnosticsLoad', 'suspendedDiagnosticsRequestToken', 'resumeRunPendingId', 'pauseRequestPendingRunId', 'pauseRequestNotice', 'resultLoad', 'interruptModalOpen',
 		'inspectorModalOpen', 'planExpanded', 'taskThread', 'taskThreadLoad', 'taskThreadOlderLoad', 'taskThreadOlderLoaded', 'taskThreadDrawerOpen', 'taskThreadRequestToken', 'taskThreadOlderRequestToken', 'taskThreadSignal', 'taskThreadRefreshScheduled', 'taskThreadTransientRetries', 'taskThreadSummaryRequestToken', 'taskThreadSummaryTriggerKey', 'taskThreadSummaryFailedKey', 'taskThreadSummaryRetryAt', 'taskThreadSummaryPendingKey', 'taskThreadSummaryRefetchCount', 'taskThreadSummaryPending', 'taskThreadSummaryRequestFailed', 'taskThreadSummaryAutoRetryKey', 'taskThreadSummaryAutoRetryCount', 'livePartial', 'streamConnected', 'streamWasConnectedOnce', 'tooltip',
 		'interruptMode', 'interruptSending', 'interruptNotice', 'interruptAnswerCard', 'shownInterruptAnswerKeys', 'now',
 	]
@@ -4347,7 +4390,7 @@ function requireMountNode(id: string): HTMLElement {
 }
 
 // The Add draft is loaded once at boot so a reload restores the operator's in-progress task and level picks; the settings fetch only fills levels the draft did not record.
-const initialComposeDraft = composeDraftStore.load({ kind: 'add' })
+const initialComposeDraft = formDraftStore.loadCompose({ kind: 'add' })
 
 app({
 	init: [
@@ -4405,6 +4448,8 @@ app({
 			resumeNotice: null,
 			questionPromptOpenKey: null,
 			questionPromptSuppressedKeys: [],
+			questionAnswerKey: null,
+			questionAnswerText: '',
 			resultModalOpen: false,
 			resultShownForRun: null,
 			suspendedModalOpen: false,

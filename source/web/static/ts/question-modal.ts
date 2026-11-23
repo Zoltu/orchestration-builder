@@ -37,6 +37,9 @@ export interface QuestionModalProps {
 	terminatePending?: boolean
 	// When true the overlay covers the whole viewport (`position: fixed`) instead of being scoped to the run view's `.pb-flow` containing block. The app-shell prompt controller mounts the modal outside that container on every screen, so it uses the viewport-wide variant for both live and parked prompts.
 	fixed?: boolean
+	// The app controls the answer textarea only when it supplies both props, so a draft can survive close and reopen; the demo harness and its tests omit both and keep the textarea uncontrolled.
+	answerValue?: string
+	onAnswerInput?: unknown
 }
 
 // The modal overlay: a backdrop over the run view plus a centered card carrying the question, its context, and the answer form. The card names which run is asking (`runLabel`). The answer textarea carries `autofocus` so the operator can type immediately without hunting for focus; `answerPending` disables the form while a submit is in flight (the product client's POST path; the harness answers instantly). `onClose` is wired to the backdrop click, an explicit Close button, and Escape on the dialog so the operator can dismiss a pending question without answering it — the Question affordance stays on the answerer node so the modal is re-openable, mirroring the result modal's dismiss path.
@@ -50,6 +53,7 @@ export function QuestionModal(h: LooseH, props: QuestionModalProps): Vnode {
 	const answerPending = props.answerPending === true
 	const terminatePending = props.terminatePending === true
 	const overlayClass = props.fixed === true ? 'question-modal-overlay question-modal-overlay--fixed' : 'question-modal-overlay'
+	const controlledAnswer = props.answerValue !== undefined && props.onAnswerInput !== undefined ? { value: props.answerValue, oninput: props.onAnswerInput } : {}
 
 	const context = nonBlankString(question.context)
 	const assistantFallback = context === null ? nonBlankString(question.assistantFallback) : null
@@ -85,7 +89,7 @@ export function QuestionModal(h: LooseH, props: QuestionModalProps): Vnode {
 				])
 				: null,
 			h('form', { class: 'question-modal-form', onsubmit: onSubmit }, [
-				h('textarea', { rows: '4', placeholder: 'your answer', autofocus: true, disabled: answerPending }),
+				h('textarea', { rows: '4', placeholder: 'your answer', autofocus: true, disabled: answerPending, ...controlledAnswer }),
 				h('div', { class: 'question-modal-actions' }, [
 					h('button', { type: 'submit', disabled: answerPending }, 'Answer'),
 					onTerminate !== undefined
