@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import {
 	DEFAULT_EFFORT,
 	DEFAULT_INVOLVEMENT,
+	DEFAULT_LOG_LEVEL,
 	EFFORT_OPTIONS,
 	effortDescription,
 	effortLabel,
@@ -10,6 +11,8 @@ import {
 	involvementLabel,
 	isEffort,
 	isInvolvement,
+	isLogLevel,
+	LOG_LEVEL_OPTIONS,
 	selectRunLevels,
 } from './run-levels.js'
 import type { RunLevelSource } from './run-levels.js'
@@ -34,6 +37,20 @@ describe('run-levels', () => {
 		expect(isInvolvement('collaborative')).toBe(true)
 		expect(isInvolvement('none')).toBe(false)
 		expect(isInvolvement(null)).toBe(false)
+	})
+
+	test('exposes the two logging levels with the full default and their labels', () => {
+		expect(DEFAULT_LOG_LEVEL).toBe('full')
+		expect(LOG_LEVEL_OPTIONS).toEqual([
+			{ value: 'full', label: 'Full logging' },
+			{ value: 'standard', label: 'Standard (smaller logs)' },
+		])
+		expect(isLogLevel('full')).toBe(true)
+		expect(isLogLevel('standard')).toBe(true)
+		expect(isLogLevel('Full')).toBe(false)
+		expect(isLogLevel('STANDARD')).toBe(false)
+		expect(isLogLevel(null)).toBe(false)
+		expect(isLogLevel(undefined)).toBe(false)
 	})
 
 	test('capitalizes effort labels and falls back to an em dash for invalid values', () => {

@@ -39,8 +39,8 @@ import type { ContinuationReferenceData } from './continuation-reference.js'
 import { InspectorModal } from './inspector-modal.js'
 import { createInspectorSession } from './turn-inspector/index.js'
 import { isObject } from './guards.js'
-import { DEFAULT_EFFORT, DEFAULT_INVOLVEMENT, EFFORT_OPTIONS, effortDescription, effortLabel, INVOLVEMENT_OPTIONS, involvementDescription, involvementLabel, isEffort, isInvolvement, selectRunLevels } from './run-levels.js'
-import type { EffortLevel, InvolvementLevel } from './run-levels.js'
+import { DEFAULT_EFFORT, DEFAULT_INVOLVEMENT, DEFAULT_LOG_LEVEL, EFFORT_OPTIONS, effortDescription, effortLabel, INVOLVEMENT_OPTIONS, involvementDescription, involvementLabel, isEffort, isInvolvement, isLogLevel, LOG_LEVEL_OPTIONS, selectRunLevels } from './run-levels.js'
+import type { EffortLevel, InvolvementLevel, LogLevel } from './run-levels.js'
 import { applyFlowFrame, discardFlowRevision, emptyFlowFeedState, flowFeedRevision } from './flow-feed/index.js'
 import { applyRunListFrame, emptyRunListFeedState, runListFeedRevision } from './run-list-feed/index.js'
 import { responseBelongsToSelection } from './stale-response.js'
@@ -63,6 +63,19 @@ import type { QueueItemLike } from './queue-panel.js'
 import type { PendingQuestion, QuestionPrompt } from './question-prompt.js'
 import type { StreamClient, StreamDeltaMessage } from './stream-client.js'
 import type { BuildInfo } from './build-info.js'
+import { COMPOSE_DRAFT_STORAGE_PREFIX, composeDraftMode, composeDraftModesEqual, createComposeDraftStore, createLocalStorageTextStore, resolveComposeDraft } from './compose-draft.js'
+import type { ComposeDraft, ComposeDraftMode, ComposeDraftStore } from './compose-draft.js'
+
+// Accessing `window.localStorage` itself throws when the browser has blocked storage for the page, which is an exceptional state rather than a checkable one; falling back to a null-backed store keeps the compose form usable with persistence disabled.
+function browserComposeDraftStore(): ComposeDraftStore {
+	try {
+		return createComposeDraftStore({ textStore: createLocalStorageTextStore(window.localStorage, COMPOSE_DRAFT_STORAGE_PREFIX) })
+	} catch {
+		return createComposeDraftStore({ textStore: createLocalStorageTextStore(null, COMPOSE_DRAFT_STORAGE_PREFIX) })
+	}
+}
+
+const composeDraftStore = browserComposeDraftStore()
 
 // --- Application state -----------------------------------------------------
 // The single state object every action threads. The wire shapes below mirror the server contracts (source/web/render.ts) but live here because the static bundle cannot import from the server modules; every field a poll fills in is re-guarded at its fetch's ingress action.
@@ -194,7 +207,6 @@ export interface TooltipSnapshot {
 	rect: ElementRect
 }
 
-export type LogLevel = 'full' | 'standard'
 export type InterruptMode = 'inquiry' | 'plan_modification'
 export type FlowViewMode = 'flow' | 'sequence'
 export type Screen = 'watch' | 'history' | 'compose'
@@ -263,6 +275,8 @@ export interface ApplicationState {
 	flowRefreshPending: boolean
 	// Per-row expansion for the merged history screen, keyed by run id or queue item id, so the full task/result of several rows can be open at once.
 	expandedRowIds: Record<string, boolean>
+	// The compose textarea's controlled value. It is the single source the submit path reads, so a failed submission never loses the operator's text, and it is persisted as a per-mode draft (see composeDraftStore).
+	composeTask: string
 	// The continuation pending on the compose screen, or null for a plain new task. Set by the History row's or result modal's Continue button; cleared by the reference block's Cancel and after a successful submit.
 	continuation: ContinuationReferenceData | null
 	// The errored run the compose screen is resuming, or null for a non-resume mode. Set by the result modal's Resume button (the same run restarts in place from its checkpoint, an optional note riding along); mutually exclusive with `continuation` — entering either mode clears the other. Cleared by the resume chip's Cancel and after a successful resume.
@@ -396,17 +410,6 @@ const STATUS_LABELS: Record<string, string> = {
 }
 
 const SERVER_UNAVAILABLE_MESSAGE = 'server unavailable — it may have shut down'
-
-// The logging-level channel's two levels (see docs/reference.md "Logging level"). The wire strings are the contract — API bodies and settings carry them verbatim. Under `standard` the run log still receives every event, but the heavy bodies (each llm_call's sent conversation and received response, each tool_result's full result) are dropped, which keeps long runs' log files small at the cost of the raw-detail toggle showing fewer bodies.
-const DEFAULT_LOG_LEVEL: LogLevel = 'full'
-const LOG_LEVEL_OPTIONS: { value: LogLevel; label: string }[] = [
-	{ value: 'full', label: 'Full logging' },
-	{ value: 'standard', label: 'Standard (smaller logs)' },
-]
-
-function isLogLevel(value: unknown): value is LogLevel {
-	return LOG_LEVEL_OPTIONS.some((option) => option.value === value)
-}
 
 // A polled status value is a RunStatus exactly when the status-label table knows it: the table's keys are the full RunStatus set, so membership doubles as the wire guard at every ingress that needs the type.
 function isRunStatus(value: unknown): value is RunStatus {
@@ -1219,8 +1222,9 @@ function GotQueuedTask(state: ApplicationState, payload: FetchResultPayload): Ac
 	const body = payload.body
 	// A refused or unreadable add still ends the in-flight window: the guard releases so the operator can retry.
 	if (!ok || !isObject(body) || typeof body['id'] !== 'string' || body['id'] === '') return { ...state, createSending: false, serverAvailable: true }
+	const cleared = clearComposeDraft(state, { kind: 'add' })
 	return [
-		{ ...state, justSubmittedItemId: body['id'], pendingAddSelectionId: body['id'], createSending: false, serverAvailable: true },
+		{ ...cleared, justSubmittedItemId: body['id'], pendingAddSelectionId: body['id'], createSending: false, serverAvailable: true },
 		Fetch({ url: 'api/queue', ok: GotQueueAfterAdd, fail: FetchFailed }),
 	]
 }
@@ -1636,10 +1640,12 @@ function SaveRunEffort(state: ApplicationState, event: Event): ActionReturn {
 	if (!(target instanceof HTMLInputElement)) return state
 	const value = target.value
 	if (!isEffort(value)) return state
+	const next = { ...state, runEffort: value }
+	persistComposeDraft(next)
 	const body = buildSettingsBody(value, state.runInvolvement, state.runLogLevel)
-	if (body === null) return { ...state, runEffort: value }
+	if (body === null) return next
 	return [
-		{ ...state, runEffort: value, savingEffort: true },
+		{ ...next, savingEffort: true },
 		Fetch({
 			url: 'api/settings',
 			init: { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) },
@@ -1670,10 +1676,12 @@ function SaveRunInvolvement(state: ApplicationState, event: Event): ActionReturn
 	if (!(target instanceof HTMLInputElement)) return state
 	const value = target.value
 	if (!isInvolvement(value)) return state
+	const next = { ...state, runInvolvement: value }
+	persistComposeDraft(next)
 	const body = buildSettingsBody(state.runEffort, value, state.runLogLevel)
-	if (body === null) return { ...state, runInvolvement: value }
+	if (body === null) return next
 	return [
-		{ ...state, runInvolvement: value, savingInvolvement: true },
+		{ ...next, savingInvolvement: true },
 		Fetch({
 			url: 'api/settings',
 			init: { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) },
@@ -1704,10 +1712,12 @@ function SaveRunLogLevel(state: ApplicationState, event: Event): ActionReturn {
 	if (!(target instanceof HTMLInputElement)) return state
 	const value = target.value
 	if (!isLogLevel(value)) return state
+	const next = { ...state, runLogLevel: value }
+	persistComposeDraft(next)
 	const body = buildSettingsBody(state.runEffort, state.runInvolvement, value)
-	if (body === null) return { ...state, runLogLevel: value }
+	if (body === null) return next
 	return [
-		{ ...state, runLogLevel: value, savingLogLevel: true },
+		{ ...next, savingLogLevel: true },
 		Fetch({
 			url: 'api/settings',
 			init: { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) },
@@ -2267,6 +2277,49 @@ function ToggleMute(state: ApplicationState, event: Event): ApplicationState {
 	return { ...state, muted: target.checked }
 }
 
+// The compose form's active mode is derived from the anchored-context fields rather than stored separately, so the mode, the chip/reference block, and the submit path can never disagree.
+function composeDraftModeForState(state: ApplicationState): ComposeDraftMode {
+	return composeDraftMode(state.resumingRunId, state.continuation !== null ? state.continuation.runId : null)
+}
+
+function currentComposeDraft(state: ApplicationState): ComposeDraft {
+	return {
+		task: state.composeTask,
+		effort: isEffort(state.runEffort) ? state.runEffort : null,
+		involvement: isInvolvement(state.runInvolvement) ? state.runInvolvement : null,
+		logLevel: isLogLevel(state.runLogLevel) ? state.runLogLevel : null,
+	}
+}
+
+// Best-effort persistence: the store's own reads and writes already swallow a blocked or malformed storage, so a failure here can never break the form.
+function persistComposeDraft(state: ApplicationState): void {
+	composeDraftStore.save(composeDraftModeForState(state), currentComposeDraft(state))
+}
+
+// Entering a mode restores that mode's draft; a level the draft did not record keeps the current selection so the operator's last pick is not silently reset.
+function applyComposeDraft(state: ApplicationState, mode: ComposeDraftMode): ApplicationState {
+	const resolved = resolveComposeDraft(composeDraftStore.load(mode), currentComposeDraft(state))
+	return {
+		...state,
+		composeTask: resolved.task,
+		runEffort: resolved.effort,
+		runInvolvement: resolved.involvement,
+		runLogLevel: resolved.logLevel,
+	}
+}
+
+// Every accepted submission ends the anchored mode, so the form returns to Add with that form's own draft rather than leaving the submitted text or a stale mode behind.
+function returnToAddComposeDraft(state: ApplicationState): ApplicationState {
+	return applyComposeDraft({ ...state, continuation: null, resumingRunId: null }, { kind: 'add' })
+}
+
+// Success clears only the draft it submitted from: the current mode is derived before the caller nulls out continuation/resumingRunId, and another mode's draft is left alone. A RerunTask success never calls this at all.
+function clearComposeDraft(state: ApplicationState, mode: ComposeDraftMode): ApplicationState {
+	composeDraftStore.clear(mode)
+	if (!composeDraftModesEqual(composeDraftModeForState(state), mode)) return state
+	return { ...state, composeTask: '' }
+}
+
 // The task editor is a multiline textarea, not a single-line input: a task is free-form Markdown a user may draft at length. Enter inserts a newline (the browser default for a textarea) and Tab inserts a real tab character at the caret (handled below), so neither key submits; submission is the submit button, with Ctrl/Cmd+Enter as a keyboard shortcut that re-enters the form's submit path.
 function TaskTextareaKeydown(state: ApplicationState, event: KeyboardEvent): ApplicationState {
 	if (event.key === 'Tab') {
@@ -2292,15 +2345,47 @@ function TaskTextareaKeydown(state: ApplicationState, event: KeyboardEvent): App
 	return state
 }
 
+function UpdateComposeTask(state: ApplicationState, event: Event): ApplicationState {
+	const target = event.target
+	if (!(target instanceof HTMLTextAreaElement)) return state
+	const next = { ...state, composeTask: target.value }
+	persistComposeDraft(next)
+	return next
+}
+
+// The compose textarea is controlled, so its Tab handler must update the DOM caret and the state value together and persist the draft; the queue editor's uncontrolled textarea keeps using TaskTextareaKeydown above.
+function ComposeTaskKeydown(state: ApplicationState, event: KeyboardEvent): ApplicationState {
+	if (event.key === 'Tab') {
+		event.preventDefault()
+		const target = event.target
+		if (!(target instanceof HTMLTextAreaElement)) return state
+		const start = target.selectionStart
+		const end = target.selectionEnd
+		if (start === null || end === null) return state
+		const composeTask = target.value.slice(0, start) + '\t' + target.value.slice(end)
+		target.value = composeTask
+		target.selectionStart = start + 1
+		target.selectionEnd = start + 1
+		const next = { ...state, composeTask }
+		persistComposeDraft(next)
+		return next
+	}
+	if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+		event.preventDefault()
+		const target = event.target
+		if (!(target instanceof HTMLTextAreaElement)) return state
+		const form = target.form
+		if (form !== null && typeof form.requestSubmit === 'function') form.requestSubmit()
+		return state
+	}
+	return state
+}
+
 function SubmitRun(state: ApplicationState, event: Event): ActionReturn {
 	event.preventDefault()
 	if (state.createSending || state.justSubmittedItemId !== null || state.justSubmittedRunId !== null || state.resumeSending) return state
-	const target = event.target
-	if (!(target instanceof HTMLFormElement)) return state
-	const textarea = target.querySelector('textarea')
-	if (!(textarea instanceof HTMLTextAreaElement)) return state
-	const task = textarea.value.trim()
-	// A resume posts to the errored run's own endpoint, and the note is optional either way (the run restarts with or without one), so neither the empty-text guard nor the textarea clear applies — the note stays in the box until the landing, because a refused resume must not lose it.
+	const task = state.composeTask.trim()
+	// A resume posts to the errored run's own endpoint, and the note is optional either way (the run restarts with or without one), so the empty-text guard does not apply — the draft is kept until the landing, because a refused resume must not lose it.
 	const resumingRunId = state.resumingRunId
 	if (resumingRunId !== null) {
 		return [
@@ -2308,16 +2393,16 @@ function SubmitRun(state: ApplicationState, event: Event): ActionReturn {
 			Fetch({
 				url: `api/runs/${encodeURIComponent(resumingRunId)}/resume`,
 				init: { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(buildResumeBody(task)) },
-				ok: GotResumedRun,
+				ok: GotResumedRun(resumingRunId),
 				fail: ResumeFailed,
 			}),
 		]
 	}
 	// A continuation may submit with no note: the run re-runs the prior task (the server stands the prior run's task text in when the body's task is empty). A fresh task still requires text.
-	if (task === '' && state.continuation === null) return state
-	textarea.value = ''
+	const continuation = state.continuation
+	if (task === '' && continuation === null) return state
 	// The compose box is the queue's front door (docs/queueing.md "UI interaction model"): a plain add posts to the universal queue and the scheduler dispatches it at once when idle. Only a continuation still needs the run-submission endpoint, whose body is the only one that can carry continuesFrom — so while a run is in flight a continuation stays disabled rather than queueing without its lineage.
-	if (state.continuation === null) {
+	if (continuation === null) {
 		return [
 			{ ...state, createSending: true },
 			Fetch({
@@ -2332,8 +2417,8 @@ function SubmitRun(state: ApplicationState, event: Event): ActionReturn {
 		{ ...state, createSending: true },
 		Fetch({
 			url: 'api/runs',
-			init: { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(buildRunBody(task, state.runEffort, state.runInvolvement, state.runLogLevel, state.continuation)) },
-			ok: GotCreatedRun,
+			init: { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(buildRunBody(task, state.runEffort, state.runInvolvement, state.runLogLevel, continuation)) },
+			ok: GotCreatedRun({ kind: 'continue', runId: continuation.runId }),
 			fail: CreateFailed,
 		}),
 	]
@@ -2362,7 +2447,7 @@ function buildResumeBody(note: string): { note?: string } {
 	return note === '' ? {} : { note }
 }
 
-// A re-run is a one-click resubmit of a past run's task; it reuses the create path (POST /api/runs → GotCreatedRun) so the new run is selected and the active-run guard applies identically.
+// A re-run is a one-click resubmit of a past run's task; it reuses the create path (POST /api/runs → GotRerunCreatedRun) so the new run is selected and the active-run guard applies identically.
 // stopPropagation keeps the click from also triggering the enclosing list entry's select handler; the task is read from the button's data-task attribute so the action stays a stable top-level function (hyperapp passes the DOM event as the payload to a bare-function handler).
 function RerunTask(state: ApplicationState, event: MouseEvent): ActionReturn {
 	event.stopPropagation()
@@ -2376,7 +2461,7 @@ function RerunTask(state: ApplicationState, event: MouseEvent): ActionReturn {
 		Fetch({
 			url: 'api/runs',
 			init: { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(buildRunBody(task, state.runEffort, state.runInvolvement, state.runLogLevel, null)) },
-			ok: GotCreatedRun,
+			ok: GotRerunCreatedRun,
 			fail: CreateFailed,
 		}),
 	]
@@ -2398,7 +2483,7 @@ function ContinueRun(state: ApplicationState, event: MouseEvent): ApplicationSta
 	if (activeRunId === runId && !selectedViewTerminal) return state
 	const continuation = selectContinuationReference(runId, state.summaries, selectedView)
 	if (continuation === null) return state
-	return ClearLivePartial({
+	const continuing: ApplicationState = ClearLivePartial({
 		...state,
 		screen: 'compose',
 		continuation,
@@ -2407,10 +2492,11 @@ function ContinueRun(state: ApplicationState, event: MouseEvent): ApplicationSta
 		resumeNotice: null,
 		resumeSending: false,
 	})
+	return applyComposeDraft(continuing, { kind: 'continue', runId: continuation.runId })
 }
 
 function CancelContinuation(state: ApplicationState): ApplicationState {
-	return { ...state, continuation: null }
+	return applyComposeDraft({ ...state, continuation: null }, { kind: 'add' })
 }
 
 // The result modal's Continue affordance: the same continuation hand-off the history row's Continue button drives (ContinueRun reads the run id off the button's data-run-id), plus closing the modal so the compose screen takes over cleanly. When the continuation cannot start (a run in flight, an unknown run) the state is unchanged and the modal stays open.
@@ -2425,26 +2511,44 @@ function ResumeFromResultModal(state: ApplicationState, event: MouseEvent): Appl
 	event.stopPropagation()
 	const runId = dataAttributeOf(event, 'data-run-id')
 	if (runId === null) return state
-	return ClearLivePartial({ ...state, screen: 'compose', resultModalOpen: false, resumingRunId: runId, resumeNotice: null, resumeSending: false, continuation: null })
+	const resuming: ApplicationState = ClearLivePartial({ ...state, screen: 'compose', resultModalOpen: false, resumingRunId: runId, resumeNotice: null, resumeSending: false, continuation: null })
+	return applyComposeDraft(resuming, { kind: 'resume', runId })
 }
 
-// Cancels resume mode. The in-flight flag clears with the mode: a response landing after the cancel finds no resume mode (GotResumedRun bails) and must not leave the form stuck disabled.
+// Cancels resume mode. The in-flight flag clears with the mode, and a response landing after the cancel is ignored unless the server accepted the resume, so the form never stays stuck disabled.
 function CancelResume(state: ApplicationState): ApplicationState {
-	return { ...state, resumingRunId: null, resumeNotice: null, resumeSending: false }
+	return applyComposeDraft({ ...state, resumingRunId: null, resumeNotice: null, resumeSending: false }, { kind: 'add' })
 }
 
-function GotCreatedRun(state: ApplicationState, payload: FetchResultPayload): ActionReturn {
-	const ok = payload.ok
-	const body = payload.body
-	// A refused or unreadable create still ends the in-flight window: the guard releases so the operator can retry.
-	if (!ok || !isObject(body) || typeof body['runId'] !== 'string') return { ...state, createSending: false }
-	const createdRunId = body['runId']
-	// Selecting the new run activates its per-run subscription; an immediate run-list fetch clears justSubmittedRunId as soon as the run appears. The continuation and the per-run modal/flow state are reset for the same reason SelectRun resets it — the composed run is on the server now, and a leftover chip would brief a stale lineage into the next task. The live partial clears with the rest (the stream subscription follows the new selection).
+// The shared landing for a create response that produced a run: select it, remember its id, and refresh the run list. Selecting the new run activates its per-run subscription; an immediate run-list fetch clears justSubmittedRunId as soon as the run appears. An anchored compose mode is cleared and handed back to Add so an accepted continuation never leaves the submitted text hiding the Add draft; an Add-mode re-run leaves the form untouched rather than replacing its in-memory text with a stale or absent stored draft. A RerunTask passes null: it can fire while a continuation is still pending on a screen the operator left, and it never owns a compose draft.
+function landCreatedRun(state: ApplicationState, createdRunId: string, submittedDraft: ComposeDraftMode | null): ActionReturn {
+	const modeBeforeClear = composeDraftModeForState(state)
+	const withoutSubmittedDraft = submittedDraft !== null ? clearComposeDraft(state, submittedDraft) : state
+	const nextState = modeBeforeClear.kind !== 'add' ? returnToAddComposeDraft(withoutSubmittedDraft) : withoutSubmittedDraft
 	inspectorSession.close()
-	const reset = switchRunView(state, createdRunId, null)
+	const reset = switchRunView(nextState, createdRunId, null)
 	const selected: ApplicationState = { ...reset, continuation: null, justSubmittedRunId: createdRunId, createSending: false, serverAvailable: true }
 	const [threadState, threadEffects] = splitActionResult(FetchTaskThread(createdRunId)(selected))
 	return [threadState, Fetch({ url: 'api/runs', ok: GotRunList, fail: FetchFailed }), ...threadEffects]
+}
+
+// The submitted mode is captured when the request leaves, so a mid-flight CancelContinuation cannot prevent the accepted draft from being cleared (the cancel has already restored the Add draft by then).
+function GotCreatedRun(submittedDraft: ComposeDraftMode): Action<FetchResultPayload> {
+	return function GotCreatedRunForDraft(state: ApplicationState, payload: FetchResultPayload): ActionReturn {
+		const ok = payload.ok
+		const body = payload.body
+		// A refused or unreadable create still ends the in-flight window: the guard releases so the operator can retry.
+		if (!ok || !isObject(body) || typeof body['runId'] !== 'string') return { ...state, createSending: false }
+		return landCreatedRun(state, body['runId'], submittedDraft)
+	}
+}
+
+// A re-run never consumes a compose draft, even when a continuation is still pending from an earlier compose visit.
+function GotRerunCreatedRun(state: ApplicationState, payload: FetchResultPayload): ActionReturn {
+	const ok = payload.ok
+	const body = payload.body
+	if (!ok || !isObject(body) || typeof body['runId'] !== 'string') return { ...state, createSending: false }
+	return landCreatedRun(state, body['runId'], null)
 }
 
 // A fail action of the create POST's own rather than the shared FetchFailed: only the create's failure may release the in-flight guard — a poll or config fetch failing must not.
@@ -2452,32 +2556,42 @@ function CreateFailed(state: ApplicationState): ApplicationState {
 	return { ...state, createSending: false, serverAvailable: false }
 }
 
-// The resume landing: a 201 whose body confirms the SAME run id (the endpoint restarts the errored run in place) hands off exactly like GotCreatedRun — the compose screen's resume mode clears, the resumed run is selected onto the watch screen with the per-run view state reset for the switch, and an immediate run-list fetch shows it as the active run.
-function GotResumedRun(state: ApplicationState, payload: FetchResultPayload): ActionReturn {
-	const resumedRunId = state.resumingRunId
-	// The response belongs to the resume mode it was sent from; a cancel mid-flight drops it — the polled run list shows whatever the server actually did.
-	if (resumedRunId === null) return state
-	const body = payload.body
-	if (payload.status === 201) {
-		if (isObject(body) && typeof body['runId'] === 'string' && body['runId'] === resumedRunId) {
-			inspectorSession.close()
-			const reset = switchRunView(state, resumedRunId, null)
-			const selected: ApplicationState = { ...reset, resumingRunId: null, resumeSending: false, resumeNotice: null, continuation: null, justSubmittedRunId: resumedRunId, serverAvailable: true }
-			const [threadState, threadEffects] = splitActionResult(FetchTaskThread(resumedRunId)(selected))
-			return [threadState, Fetch({ url: 'api/runs', ok: GotRunList, fail: FetchFailed }), ...threadEffects]
+// The resume landing: a 201 whose body confirms the submitted run id (the endpoint restarts the errored run in place) hands off exactly like GotCreatedRun — the compose screen's resume mode clears, the resumed run is selected onto the watch screen with the per-run view state reset for the switch, and an immediate run-list fetch shows it as the active run. The submitted run id is captured when the request leaves so a mid-flight cancel or mode switch cannot strand the accepted draft; a stale accepted response clears only the draft it submitted and never the newer form.
+function GotResumedRun(submittedRunId: string): Action<FetchResultPayload> {
+	return function GotResumedRunForDraft(state: ApplicationState, payload: FetchResultPayload): ActionReturn {
+		const body = payload.body
+		const accepted201 = payload.status === 201 && isObject(body) && typeof body['runId'] === 'string' && body['runId'] === submittedRunId
+		const accepted202 = payload.status === 202 && isObject(body) && body['ok'] === true && body['queued'] === true && typeof body['runId'] === 'string' && body['runId'] === submittedRunId
+		const submittedMode: ComposeDraftMode = { kind: 'resume', runId: submittedRunId }
+		const stillCurrent = composeDraftModesEqual(composeDraftModeForState(state), submittedMode)
+		// The operator may have canceled, moved to a continuation, or started resuming another run while this request was in flight; a stale accepted response still owns its draft but must not touch the newer form's text or mode.
+		if (!stillCurrent) {
+			if (!accepted201 && !accepted202) return state
+			return clearComposeDraft(state, submittedMode)
 		}
-		// A 201 that does not confirm the same run id is not a landing to act on: keep the mode (and the note) so the operator can retry, with the oddity said plainly.
-		return { ...state, resumeSending: false, resumeNotice: 'The server confirmed the resume but the response could not be read — check History before resuming again.' }
+		if (payload.status === 201) {
+			if (accepted201) {
+				const nextState = returnToAddComposeDraft(clearComposeDraft(state, submittedMode))
+				inspectorSession.close()
+				const reset = switchRunView(nextState, submittedRunId, null)
+				const selected: ApplicationState = { ...reset, resumingRunId: null, resumeSending: false, resumeNotice: null, continuation: null, justSubmittedRunId: submittedRunId, serverAvailable: true }
+				const [threadState, threadEffects] = splitActionResult(FetchTaskThread(submittedRunId)(selected))
+				return [threadState, Fetch({ url: 'api/runs', ok: GotRunList, fail: FetchFailed }), ...threadEffects]
+			}
+			// A 201 that does not confirm the same run id is not a landing to act on: keep the mode (and the note) so the operator can retry, with the oddity said plainly.
+			return { ...state, resumeSending: false, resumeNotice: 'The server confirmed the resume but the response could not be read — check History before resuming again.' }
+		}
+		// The shared resume endpoint can yield a suspended operator pause from this compose path too: keep the run suspended, leave the watch selection alone, and report that it is queued behind the work ahead.
+		if (accepted202) {
+			const nextState = returnToAddComposeDraft(clearComposeDraft(state, submittedMode))
+			return [
+				{ ...nextState, resumingRunId: null, resumeSending: false, resumeNotice: null, continuation: null, queueActionNotice: 'This run is queued to resume after the work ahead.', serverAvailable: true },
+				Fetch({ url: 'api/runs', ok: GotRunList, fail: FetchFailed }),
+				Fetch({ url: 'api/queue', ok: GotQueue, fail: FetchFailed }),
+			]
+		}
+		return { ...state, resumeSending: false, resumeNotice: resumeFailureNotice(payload) }
 	}
-	// The shared resume endpoint can yield a suspended operator pause from this compose path too: keep the run suspended, leave the watch selection alone, and report that it is queued behind the work ahead.
-	if (payload.status === 202 && isObject(body) && body['ok'] === true && body['queued'] === true && typeof body['runId'] === 'string' && body['runId'] === resumedRunId) {
-		return [
-			{ ...state, resumingRunId: null, resumeSending: false, resumeNotice: null, continuation: null, queueActionNotice: 'This run is queued to resume after the work ahead.', serverAvailable: true },
-			Fetch({ url: 'api/runs', ok: GotRunList, fail: FetchFailed }),
-			Fetch({ url: 'api/queue', ok: GotQueue, fail: FetchFailed }),
-		]
-	}
-	return { ...state, resumeSending: false, resumeNotice: resumeFailureNotice(payload) }
 }
 
 // The compose-screen notice for a refused resume, keyed off the resume endpoint's statuses (source/web/request-handler.ts handleResumeErroredOrSuspendedRun). Network failures never reach here — the fail action (ResumeFailed) covers them.
@@ -2519,8 +2633,10 @@ function GotSuspendedResume(runId: string) {
 			]
 		}
 		if (payload.status === 201 && isObject(body) && typeof body['runId'] === 'string' && body['runId'] === runId) {
+			// A direct resume from the watch surface must not rehydrate an unrelated Add form when the operator is already in Add mode; only an anchored compose mode hands the form back.
+			const nextState = composeDraftModeForState(state).kind !== 'add' ? returnToAddComposeDraft(cleared) : cleared
 			inspectorSession.close()
-			const reset = switchRunView(cleared, runId, null)
+			const reset = switchRunView(nextState, runId, null)
 			const selected: ApplicationState = { ...reset, suspendedModalOpen: false, suspendedActionNotice: null, queueActionNotice: null, continuation: null, resumingRunId: null, resumeSending: false, resumeNotice: null, justSubmittedRunId: runId }
 			const [threadState, threadEffects] = splitActionResult(FetchTaskThread(runId)(selected))
 			return [threadState, Fetch({ url: 'api/runs', ok: GotRunList, fail: FetchFailed }), Fetch({ url: 'api/queue', ok: GotQueue, fail: FetchFailed }), ...threadEffects]
@@ -3639,7 +3755,7 @@ function ComposeScreen(state: ApplicationState): Vnode {
 			h('form', { class: { 'create-run-form': true, 'is-busy': disabled }, onsubmit: SubmitRun }, [
 				ContinuationReferenceBlock(state),
 				ResumeChip(state),
-				h('textarea', { name: 'task', placeholder: composePlaceholder(resuming, state.continuation !== null, blocked), autocomplete: 'off', disabled: blocked, onkeydown: TaskTextareaKeydown }),
+				h('textarea', { name: 'task', value: state.composeTask, placeholder: composePlaceholder(resuming, state.continuation !== null, blocked), autocomplete: 'off', disabled: blocked, oninput: UpdateComposeTask, onkeydown: ComposeTaskKeydown }),
 				EffortLevelSelector(runEffort, disabled, state.savingEffort === true),
 				InvolvementLevelSelector(runInvolvement, disabled, state.savingInvolvement === true),
 				LoggingLevelSelector(runLogLevel, disabled, state.savingLogLevel === true),
@@ -4214,7 +4330,7 @@ function isApplicationState(value: unknown): value is ApplicationState {
 		'serverAvailable', 'versions', 'justSubmittedRunId', 'createSending', 'muted', 'shownQuestionIds', 'firstQuestionsPoll', 'pendingAnswerId',
 		'runEffort', 'savingEffort', 'runInvolvement', 'savingInvolvement', 'runLogLevel', 'savingLogLevel',
 		'flowModel', 'previousFlowModel', 'flowFeed', 'runListFeed', 'runListLoaded', 'queueLoaded', 'labelResolver', 'guildParticipants', 'build',
-		'flowTier', 'flowViewMode', 'sequenceRolesOnly', 'screen', 'pageVisible', 'flowRefreshPending', 'expandedRowIds', 'continuation',
+		'flowTier', 'flowViewMode', 'sequenceRolesOnly', 'screen', 'pageVisible', 'flowRefreshPending', 'expandedRowIds', 'composeTask', 'continuation',
 		'resumingRunId', 'resumeSending', 'resumeNotice',
 		'questionPromptOpenKey', 'questionPromptSuppressedKeys', 'resultModalOpen', 'resultShownForRun', 'suspendedModalOpen', 'suspendedActionNotice', 'suspendedDiagnosticsOpen', 'suspendedDiagnosticsLoad', 'suspendedDiagnosticsRequestToken', 'resumeRunPendingId', 'pauseRequestPendingRunId', 'pauseRequestNotice', 'resultLoad', 'interruptModalOpen',
 		'inspectorModalOpen', 'planExpanded', 'taskThread', 'taskThreadLoad', 'taskThreadOlderLoad', 'taskThreadOlderLoaded', 'taskThreadDrawerOpen', 'taskThreadRequestToken', 'taskThreadOlderRequestToken', 'taskThreadSignal', 'taskThreadRefreshScheduled', 'taskThreadTransientRetries', 'taskThreadSummaryRequestToken', 'taskThreadSummaryTriggerKey', 'taskThreadSummaryFailedKey', 'taskThreadSummaryRetryAt', 'taskThreadSummaryPendingKey', 'taskThreadSummaryRefetchCount', 'taskThreadSummaryPending', 'taskThreadSummaryRequestFailed', 'taskThreadSummaryAutoRetryKey', 'taskThreadSummaryAutoRetryCount', 'livePartial', 'streamConnected', 'streamWasConnectedOnce', 'tooltip',
@@ -4229,6 +4345,9 @@ function requireMountNode(id: string): HTMLElement {
 	if (node === null) throw new Error(`the app mount point is missing element "${id}"`)
 	return node
 }
+
+// The Add draft is loaded once at boot so a reload restores the operator's in-progress task and level picks; the settings fetch only fills levels the draft did not record.
+const initialComposeDraft = composeDraftStore.load({ kind: 'add' })
 
 app({
 	init: [
@@ -4257,11 +4376,11 @@ app({
 			shownQuestionIds: {},
 			firstQuestionsPoll: true,
 			pendingAnswerId: null,
-			runEffort: null,
+			runEffort: initialComposeDraft !== null ? initialComposeDraft.effort : null,
 			savingEffort: false,
-			runInvolvement: null,
+			runInvolvement: initialComposeDraft !== null ? initialComposeDraft.involvement : null,
 			savingInvolvement: false,
-			runLogLevel: null,
+			runLogLevel: initialComposeDraft !== null ? initialComposeDraft.logLevel : null,
 			savingLogLevel: false,
 			flowModel: null,
 			previousFlowModel: null,
@@ -4279,6 +4398,7 @@ app({
 			pageVisible: document.visibilityState === 'visible',
 			flowRefreshPending: false,
 			expandedRowIds: {},
+			composeTask: initialComposeDraft !== null ? initialComposeDraft.task : '',
 			continuation: null,
 			resumingRunId: null,
 			resumeSending: false,

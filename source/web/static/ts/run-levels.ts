@@ -1,4 +1,4 @@
-// The display vocabulary for the effort and involvement channels. The wire strings are the contract (see docs/reference.md "Effort channel" and "Involvement channel"): state, API bodies, and run metadata carry them verbatim, so there is no mapping table — display capitalization is a UI concern only and the executor never reads it. The per-option descriptions are the single copy of what each level means; every selector and badge renders from these lists.
+// The display vocabulary for the effort, involvement, and logging-level channels. The wire strings are the contract (see docs/reference.md "Effort channel", "Involvement channel", and "Logging level"): state, API bodies, and run metadata carry them verbatim, so there is no mapping table — display capitalization is a UI concern only and the executor never reads it. The per-option descriptions are the single copy of what each effort and involvement level means; every selector and badge renders from these lists, and the logging-level labels follow the same convention.
 
 export type EffortLevel = 'quick' | 'standard' | 'thorough'
 export type InvolvementLevel = 'autonomous' | 'early-engagement' | 'collaborative'
@@ -43,6 +43,19 @@ export function involvementLabel(involvement: unknown): string {
 export function involvementDescription(involvement: unknown): string {
 	const option = INVOLVEMENT_OPTIONS.find((entry) => entry.value === involvement)
 	return option !== undefined ? option.description : ''
+}
+
+export type LogLevel = 'full' | 'standard'
+
+// The logging-level channel's two levels (see docs/reference.md "Logging level"). The wire strings are the contract — API bodies and settings carry them verbatim. Under `standard` the run log still receives every event, but the heavy bodies (each llm_call's sent conversation and received response, each tool_result's full result) are dropped, which keeps long runs' log files small at the cost of the raw-detail toggle showing fewer bodies.
+export const DEFAULT_LOG_LEVEL: LogLevel = 'full'
+export const LOG_LEVEL_OPTIONS: { value: LogLevel; label: string }[] = [
+	{ value: 'full', label: 'Full logging' },
+	{ value: 'standard', label: 'Standard (smaller logs)' },
+]
+
+export function isLogLevel(value: unknown): value is LogLevel {
+	return LOG_LEVEL_OPTIONS.some((option) => option.value === value)
 }
 
 export interface RunLevelSource {
