@@ -15,9 +15,6 @@ export interface ComposeDraft {
 
 export const FORM_DRAFT_STORAGE_PREFIX: string = 'adaptive-orchestrator:form-drafts:v1:'
 
-// Keys from the previous per-target layout are unreachable under the new prefix, so the app prunes them once at startup rather than leaving stale drafts in the browser.
-export const LEGACY_FORM_DRAFT_STORAGE_PREFIXES: readonly string[] = ['adaptive-orchestrator:compose-draft:v1:']
-
 const FORM_DRAFT_VERSION = 1
 const ANSWER_DRAFT_KEY = 'answer'
 

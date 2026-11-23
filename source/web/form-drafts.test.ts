@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import {
 	FORM_DRAFT_STORAGE_PREFIX,
-	LEGACY_FORM_DRAFT_STORAGE_PREFIXES,
 	composeDraftMode,
 	composeDraftModesEqual,
 	createDraftStore,
@@ -474,13 +473,8 @@ describe('createDraftStore compose serialization', () => {
 })
 
 describe('createLocalStorageTextStore', () => {
-	test('exposes the new storage prefix and the legacy prefix list', () => {
+	test('exposes the storage prefix', () => {
 		expect(FORM_DRAFT_STORAGE_PREFIX).toBe('adaptive-orchestrator:form-drafts:v1:')
-		expect(LEGACY_FORM_DRAFT_STORAGE_PREFIXES).toEqual(['adaptive-orchestrator:compose-draft:v1:'])
-	})
-
-	test('does not read a legacy compose-draft key under the new prefix', () => {
-		expect(FORM_DRAFT_STORAGE_PREFIX).not.toBe(LEGACY_FORM_DRAFT_STORAGE_PREFIXES[0])
 	})
 
 	test('prefixes every key and removes through the same prefix', () => {

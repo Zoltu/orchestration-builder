@@ -63,7 +63,7 @@ import type { QueueItemLike } from './queue-panel.js'
 import type { PendingQuestion, QuestionPrompt } from './question-prompt.js'
 import type { StreamClient, StreamDeltaMessage } from './stream-client.js'
 import type { BuildInfo } from './build-info.js'
-import { FORM_DRAFT_STORAGE_PREFIX, LEGACY_FORM_DRAFT_STORAGE_PREFIXES, composeDraftMode, composeDraftModesEqual, createDraftStore, createLocalStorageTextStore, resolveComposeDraft } from './form-drafts.js'
+import { FORM_DRAFT_STORAGE_PREFIX, composeDraftMode, composeDraftModesEqual, createDraftStore, createLocalStorageTextStore, resolveComposeDraft } from './form-drafts.js'
 import type { ComposeDraft, ComposeDraftMode } from './form-drafts.js'
 
 // Accessing `window.localStorage` itself throws when the browser has blocked storage for the page, which is an exceptional state rather than a checkable one; falling back to null keeps the form usable with persistence disabled.
@@ -75,24 +75,7 @@ function safeLocalStorage(): Storage | null {
 	}
 }
 
-// The previous release keyed each draft by target under a now-unreachable prefix, and stale drafts should not linger in the operator's browser, so prune them once at startup; a failure here is best-effort and must not block boot.
-function clearLegacyDraftKeys(storage: Storage): void {
-	try {
-		for (const prefix of LEGACY_FORM_DRAFT_STORAGE_PREFIXES) {
-			for (let index = storage.length - 1; index >= 0; index -= 1) {
-				const key = storage.key(index)
-				if (key === null) continue
-				if (!key.startsWith(prefix)) continue
-				storage.removeItem(key)
-			}
-		}
-	} catch {
-		return
-	}
-}
-
 const localStorageForDrafts = safeLocalStorage()
-if (localStorageForDrafts !== null) clearLegacyDraftKeys(localStorageForDrafts)
 const formDraftStore = createDraftStore({ textStore: createLocalStorageTextStore(localStorageForDrafts, FORM_DRAFT_STORAGE_PREFIX) })
 
 // --- Application state -----------------------------------------------------
