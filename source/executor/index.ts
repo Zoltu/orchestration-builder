@@ -105,7 +105,7 @@ export type { ReadWorkspaceGitState, ReadWorkspaceGitStateConfig, WorkspaceGitSt
 
 export { EMPTY_TREE_HASH } from './git-primitives.js'
 
-export { createBunSubprocessRunner } from './subprocess.js'
+export { createBunSubprocessRunner } from './bun-subprocess.js'
 export type { SubprocessRunner } from './subprocess.js'
 
 export { ensureOrchestrationGitExcluded, nodeGitExcludeFilesystem } from './git-exclude.js'
