@@ -33,8 +33,19 @@ const SHARED_TEXT = 'shared paragraph'
 const EMPTY_TREE_TEXT = 'empty tree paragraph'
 const TEST_LIMITS = { maxEntries: 256, maxCharacters: 16_000_000 }
 
+interface FakeConverterOptions {
+	tables?: boolean
+	strikethrough?: boolean
+	noHeaderId?: boolean
+	disableForced4SpacesIndentedSublists?: boolean
+}
+
 // A fake converter that wraps arbitrary input in one paragraph, or emits nothing for the empty-tree case, so the cache tests can use several distinct texts without a fixture per text.
 class FakeConverter {
+	constructor(options: FakeConverterOptions) {
+		lastConverterOptions = options
+	}
+
 	makeHtml(text: string): string {
 		makeHtmlCalls += 1
 		if (text === EMPTY_TREE_TEXT) return ''
@@ -52,6 +63,7 @@ interface FakeDomNode {
 
 let makeHtmlCalls = 0
 let parseCalls = 0
+let lastConverterOptions: FakeConverterOptions | null = null
 
 class FakeDOMParser {
 	parseFromString(html: string): { body: { childNodes: FakeDomNode[] } } {
@@ -70,6 +82,7 @@ describe('createMarkdownRenderer', () => {
 	beforeEach(() => {
 		makeHtmlCalls = 0
 		parseCalls = 0
+		lastConverterOptions = null
 		Reflect.set(globalThis, 'window', { showdown: { Converter: FakeConverter } })
 		Reflect.set(globalThis, 'DOMParser', FakeDOMParser)
 	})
@@ -148,6 +161,12 @@ describe('createMarkdownRenderer', () => {
 		expect(makeHtmlCalls).toBe(2)
 		renderMarkdown('this entry is oversized')
 		expect(makeHtmlCalls).toBe(3)
+	})
+
+	test('constructs the showdown converter with the production options', () => {
+		const renderMarkdown = createMarkdownRenderer(fakeH, TEST_LIMITS)
+		renderMarkdown('options probe')
+		expect(lastConverterOptions).toEqual({ tables: true, strikethrough: true, noHeaderId: true, disableForced4SpacesIndentedSublists: true })
 	})
 
 	test('a cached empty sanitized tree still returns the raw text on every render', () => {

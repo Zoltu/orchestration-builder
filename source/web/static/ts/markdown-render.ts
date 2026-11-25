@@ -19,6 +19,13 @@ interface MarkdownCacheEntry {
 	characters: number
 }
 
+// Showdown requires 4 spaces for nested sublists by default, so shallower sublists split the list and lose numbering.
+const SHOWDOWN_CONVERTER_OPTIONS = { tables: true, strikethrough: true, noHeaderId: true, disableForced4SpacesIndentedSublists: true } as const
+
+export function createShowdownConverter(showdownLibrary: NonNullable<Window['showdown']>): { makeHtml(text: string): unknown } {
+	return new showdownLibrary.Converter(SHOWDOWN_CONVERTER_OPTIONS)
+}
+
 // highlight.js returns already-HTML-escaped token spans (the code text is escaped inside the spans), so its output is embedded into the code block verbatim rather than escaped again. Any failure falls back to a manually escaped plain-text code block so rendering never breaks on a malformed input.
 function escapeHtmlForCode(value: string): string {
 	return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -96,7 +103,7 @@ export function createMarkdownRenderer<V>(h: Hyperscript<V>, limits: MarkdownRen
 		if (typeof Showdown !== 'function' && typeof Showdown !== 'object') return null
 		const Converter = Showdown.Converter
 		if (typeof Converter !== 'function') return null
-		converter = new Converter({ tables: true, strikethrough: true, noHeaderId: true })
+		converter = createShowdownConverter(Showdown)
 		return converter
 	}
 
