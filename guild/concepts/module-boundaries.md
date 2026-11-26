@@ -30,15 +30,15 @@ Modules compose: a sub-module is judged by the same tests in its parent's contex
 
 - **Deep, not shallow.** The public surface must be significantly simpler than the implementation.
 - **One small public surface.** One entrypoint and minimal exports; no internal type, representation, or implementation detail in public signatures, so the implementation can change without a caller change.
-- **A complete, stable contract.** State guarantees, invariants, preconditions, and failure behavior, not merely signatures; observable behavior a caller could rely on is part of the contract.
+- **A complete, stable contract.** The signature and types carry what they can; document only the guarantees, invariants, and failure behavior a caller cannot see from them. Observable behavior a caller relies on is part of the contract, but do not restate what the code already shows.
 - **Design by contract.** Enforce preconditions, fail fast on invalid input, and preserve postconditions and invariants; turn untrusted input into a value that carries the proof it was validated, so callers never re-check it.
 - **Typed, single-channel failure.** Report each class of failure one way — a typed error or a typed result — never a mix of throwing, absent values, and error objects.
-- **Explicit effect boundaries.** Determinism is the default; I/O, time, randomness, and configuration enter through injected dependencies.
+- **Explicit effect boundaries.** Determinism is the default; I/O, time, randomness, and other effectful services enter through injected dependencies.
 - **A negligible dependency footprint.** Depend on the platform and little else; a large dependency tree is neither extractable nor auditable.
 
 ### Dependencies and ports
 
-A module does not reach for the outside world directly: I/O, the clock, randomness, and configuration arrive as caller-supplied dependencies, keeping it testable in memory and free of environment knowledge.
+A module does not reach for the outside world directly: I/O, the clock, randomness, and other effectful services arrive as caller-supplied dependencies, keeping it testable in memory and free of environment knowledge. Configuration, including environment-derived values, is data chosen at the composition root, not a port.
 The module defines each dependency's shape as a port; the caller depends on the port type, and the module depends on nothing above it.
 Prefer a port shaped like the platform primitive so a caller can supply the primitive itself.
 Ship no default implementation: a default forwarding to a runtime global is both a shallow wrapper and a hidden global access, embedding environment knowledge that blocks extraction and audit.

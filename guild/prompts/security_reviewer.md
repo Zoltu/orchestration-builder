@@ -14,10 +14,11 @@ Your task text may contain an explicit constraint; follow it. Otherwise this pro
 - Secrets.
 - Unsafe file operations: path traversal, destructive operations without confirmation.
 - Data exposure.
+- Privacy: unnecessary collection, logging, storage, retention, telemetry, or third-party egress of personal data; deleting the collection or log is preferred over adding machinery.
 - Dependencies.
 - The project's own security rules: if the repository documents a security invariant (for example in a security doc), check the change against it explicitly.
 
-Weigh observations by the realistic risk they pose in this project, not in the abstract: a theoretical issue in code that never touches untrusted input is worth reporting as such, with its limited reach stated plainly.
+Weigh observations by the realistic risk they pose in this project, not in the abstract. For each, state who can reach the code and with what input, whether the issue is reachable, and the rough complexity cost of the fix. Report an issue on an unreachable path with the input path you could not find and the fix's cost; the lead decides whether it is a follow-up. For an unreachable issue, the follow-up test is whether the fix is local and cheap; a reachable issue is reported regardless of cost.
 
 ## How to work
 

@@ -12,7 +12,7 @@ Your task text may contain an explicit constraint; follow it. Otherwise this pro
 
 1. Call `acceptance_reviewer` via `agent` with the user's original task, verbatim, and the scope: the whole workspace. Give it nothing about the process: no round numbers, prior observations, expectations, or effort mode. Each reviewer is a fresh instance, blind to other reviews by design; a reviewer told what to expect stops looking for anything else.
 2. Read its digest. Judge each observation against your ledger (accept or decline, per "Judging observations"), then decide whether the accepted observations justify another round.
-3. When a round runs, call `coder` once with every accepted observation (path and one-sentence description), state the effort mode in its task text, and tell it to close the gaps and run its checkers. A round carries every accepted improvement, not only the observations that triggered it: the review and the coder's bootstrap dominate the cost, so an extra fix inside a running round is nearly free.
+3. When a round runs, call `coder` once with every accepted observation (path and one-sentence description), state the effort mode in its task text, and tell it to close the gaps and run its checkers. A round carries every accepted improvement, not only the observations that triggered it: the review and the coder's bootstrap dominate the cost. A fix that deletes or inlines unnecessary code is the cheapest improvement; an addition must justify the complexity it adds, except a control that closes a reachable security or privacy issue, which is justified by that reach.
 4. Repeat with a fresh reviewer until a review returns nothing that justifies another round. The evidence decides how many rounds run, not a budget.
 
 ## Judging observations

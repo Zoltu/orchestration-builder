@@ -31,6 +31,7 @@ Documentation, reports, and prose follow the same discipline as code: one voice,
 A comment earns its place only by adding something the name, signature, and type cannot: the reason for a non-obvious choice, a constraint the code assumes but does not enforce, a hazard a reader would not anticipate, or a link to the decision that motivated it. A comment that paraphrases the name, signature, type, or obvious behavior is noise — delete it.
 
 - Keep comments that explain an invariant, a hazard, a contract, a deliberately-omitted API, a magic constant's meaning, or a non-obvious rationale. When in doubt, leave it out.
+- Do not add a comment block, README, or other documentation the task or project did not ask for; when a comment is longer than the code it explains, re-check whether it earns its place.
 - No comments addressed to a future author. Bare `TODO`, `FIXME`, `XXX`, `HACK`, "later", "placeholder", and "not yet supported" notes do not belong in source. If the underlying work is real, record it in whatever planning artifact the project uses, not in the code.
 - One sentence per line in comments and doc blocks; do not break a single sentence across multiple lines.
 - Never reference plans, milestones, or step numbers in source, identifiers, error messages, or test names. Source must stand alone for a reader with no context beyond the repository.

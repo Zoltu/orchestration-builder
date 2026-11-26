@@ -3,6 +3,7 @@
 
 	"concepts": {
 		"style": "concepts/style.md",
+		"simplicity": "concepts/simplicity.md",
 		"dependency-injection": "concepts/dependency-injection.md",
 		"module-boundaries": "concepts/module-boundaries.md",
 		"type-safety": "concepts/type-safety.md",
@@ -55,7 +56,7 @@
 				"friendly": ["Planning the approach"],
 				"whimsical": ["Charting the course", "Mapping the route", "Noodling on the map", "Surveying the terrain"]
 			},
-			"concepts": ["module-boundaries", "error-handling", "external-data-validation", "testability", "verification-and-evidence", "security-posture", "privacy-posture"]
+			"concepts": ["simplicity", "module-boundaries", "error-handling", "external-data-validation", "testability", "verification-and-evidence", "security-posture", "privacy-posture"]
 		},
 		"coder": {
 			"systemPrompt": "prompts/coder.md",
@@ -75,7 +76,7 @@
 				"friendly": ["Writing code"],
 				"whimsical": ["Hamster wheels are spinning", "Sharpening all the pencils", "Consulting the rubber duck", "Aligning the widget flanges", "Reticulating splines"]
 			},
-			"concepts": ["style", "dependency-injection", "module-boundaries", "type-safety", "error-handling", "external-data-validation", "testability", "verification-and-evidence", "security-posture", "privacy-posture"]
+			"concepts": ["style", "simplicity", "dependency-injection", "module-boundaries", "type-safety", "error-handling", "external-data-validation", "testability", "verification-and-evidence", "security-posture", "privacy-posture"]
 		},
 		"researcher": {
 			"systemPrompt": "prompts/researcher.md",
@@ -194,7 +195,7 @@
 				"friendly": ["Directing the architecture review"],
 				"whimsical": ["Shuffling the blueprints", "Squinting at the load-bearing walls", "Rearranging the floor plan"]
 			},
-			"concepts": ["dependency-injection", "module-boundaries", "type-safety", "error-handling", "external-data-validation", "testability", "verification-and-evidence", "security-posture", "privacy-posture", "delegation"]
+			"concepts": ["simplicity", "dependency-injection", "module-boundaries", "type-safety", "error-handling", "external-data-validation", "testability", "verification-and-evidence", "security-posture", "privacy-posture", "delegation"]
 		},
 		"architecture_reviewer": {
 			"systemPrompt": "prompts/architecture_reviewer.md",
@@ -214,7 +215,7 @@
 				"friendly": ["Reviewing the architecture"],
 				"whimsical": ["Measuring the hallways", "Checking the foundation", "Reading the blueprints upside down"]
 			},
-			"concepts": ["dependency-injection", "module-boundaries", "type-safety", "error-handling", "external-data-validation", "testability", "verification-and-evidence", "security-posture", "privacy-posture"]
+			"concepts": ["simplicity", "dependency-injection", "module-boundaries", "type-safety", "error-handling", "external-data-validation", "testability", "verification-and-evidence", "security-posture", "privacy-posture"]
 		},
 		"style_lead": {
 			"systemPrompt": "prompts/style_lead.md",
@@ -294,7 +295,7 @@
 				"friendly": ["Directing the security review"],
 				"whimsical": ["Rattling the doorknobs", "Posting the night watch", "Counting the keys"]
 			},
-			"concepts": ["external-data-validation", "security-posture", "privacy-posture", "delegation"]
+			"concepts": ["external-data-validation", "security-posture", "privacy-posture", "simplicity", "delegation"]
 		},
 		"security_reviewer": {
 			"systemPrompt": "prompts/security_reviewer.md",
@@ -314,7 +315,7 @@
 				"friendly": ["Reviewing security"],
 				"whimsical": ["Sniffing the perimeter", "Testing the window latches", "Patrolling the code"]
 			},
-			"concepts": ["external-data-validation", "security-posture", "privacy-posture"]
+			"concepts": ["external-data-validation", "security-posture", "privacy-posture", "simplicity"]
 		},
 		"acceptance_lead": {
 			"systemPrompt": "prompts/acceptance_lead.md",
@@ -334,7 +335,7 @@
 				"friendly": ["Directing the final acceptance review"],
 				"whimsical": ["Preparing the verdict", "Calling the court to order", "Reviewing the evidence"]
 			},
-			"concepts": ["testability", "verification-and-evidence", "delegation"]
+			"concepts": ["simplicity", "testability", "verification-and-evidence", "delegation"]
 		},
 		"acceptance_reviewer": {
 			"systemPrompt": "prompts/acceptance_reviewer.md",
@@ -354,7 +355,7 @@
 				"friendly": ["Checking the work against the original task"],
 				"whimsical": ["Running the white-glove test", "Checking the list twice", "Reading the fine print"]
 			},
-			"concepts": ["testability", "verification-and-evidence"]
+			"concepts": ["simplicity", "testability", "verification-and-evidence"]
 		},
 		"loop_detector": {
 			"systemPrompt": "prompts/loop_detector.md",

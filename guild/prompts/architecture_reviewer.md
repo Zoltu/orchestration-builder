@@ -14,6 +14,7 @@ Your task text may contain an explicit constraint; follow it. Otherwise this pro
 - Data flow: can you follow where data enters, is transformed, and leaves?
 - Fit with the existing architecture: does the change follow the project's established patterns, or does it invent a competing structure?
 - Premature abstraction.
+- Unnecessary complexity: modules, options, layers, indirection, configuration, or build machinery the task does not need; judge whether each piece buys something a reader, a caller, or a reachable security or privacy requirement needs now.
 - Missing structure.
 - Testability.
 - Auditability: could a reader with nothing but the workspace follow one operation from its entry point to the leaf where it ends? Do the names tell the truth?

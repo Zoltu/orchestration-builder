@@ -147,6 +147,7 @@ const expectedSignatures: ExpectedSignature[] = [
 // The guild's static concepts registry: each name maps to a guild-relative Markdown file whose content the loader appends to the prompts of the roles that declare it (source/executor/loader.ts). Pinning the registry keeps a rename from silently orphaning a role's declaration.
 const expectedConcepts: Record<string, string> = {
 	style: 'concepts/style.md',
+	simplicity: 'concepts/simplicity.md',
 	'dependency-injection': 'concepts/dependency-injection.md',
 	'module-boundaries': 'concepts/module-boundaries.md',
 	'type-safety': 'concepts/type-safety.md',
@@ -162,18 +163,18 @@ const expectedConcepts: Record<string, string> = {
 // The concept names each role must declare, in order; the raw array is compared, not a set, so a duplicate or reordered entry fails. A role absent here must declare no concepts, so a new declaration is a deliberate, pinned change.
 const expectedRoleConcepts: Record<string, string[]> = {
 	orchestrator: ['delegation'],
-	coder: ['style', 'dependency-injection', 'module-boundaries', 'type-safety', 'error-handling', 'external-data-validation', 'testability', 'verification-and-evidence', 'security-posture', 'privacy-posture'],
+	coder: ['style', 'simplicity', 'dependency-injection', 'module-boundaries', 'type-safety', 'error-handling', 'external-data-validation', 'testability', 'verification-and-evidence', 'security-posture', 'privacy-posture'],
 	style_lead: ['style', 'delegation'],
 	style_reviewer: ['style'],
 	style_guide_author: ['style'],
 	change_summarizer: ['style'],
-	planner: ['module-boundaries', 'error-handling', 'external-data-validation', 'testability', 'verification-and-evidence', 'security-posture', 'privacy-posture'],
-	architecture_lead: ['dependency-injection', 'module-boundaries', 'type-safety', 'error-handling', 'external-data-validation', 'testability', 'verification-and-evidence', 'security-posture', 'privacy-posture', 'delegation'],
-	architecture_reviewer: ['dependency-injection', 'module-boundaries', 'type-safety', 'error-handling', 'external-data-validation', 'testability', 'verification-and-evidence', 'security-posture', 'privacy-posture'],
-	security_lead: ['external-data-validation', 'security-posture', 'privacy-posture', 'delegation'],
-	security_reviewer: ['external-data-validation', 'security-posture', 'privacy-posture'],
-	acceptance_lead: ['testability', 'verification-and-evidence', 'delegation'],
-	acceptance_reviewer: ['testability', 'verification-and-evidence'],
+	planner: ['simplicity', 'module-boundaries', 'error-handling', 'external-data-validation', 'testability', 'verification-and-evidence', 'security-posture', 'privacy-posture'],
+	architecture_lead: ['simplicity', 'dependency-injection', 'module-boundaries', 'type-safety', 'error-handling', 'external-data-validation', 'testability', 'verification-and-evidence', 'security-posture', 'privacy-posture', 'delegation'],
+	architecture_reviewer: ['simplicity', 'dependency-injection', 'module-boundaries', 'type-safety', 'error-handling', 'external-data-validation', 'testability', 'verification-and-evidence', 'security-posture', 'privacy-posture'],
+	security_lead: ['external-data-validation', 'security-posture', 'privacy-posture', 'simplicity', 'delegation'],
+	security_reviewer: ['external-data-validation', 'security-posture', 'privacy-posture', 'simplicity'],
+	acceptance_lead: ['simplicity', 'testability', 'verification-and-evidence', 'delegation'],
+	acceptance_reviewer: ['simplicity', 'testability', 'verification-and-evidence'],
 	analyst: ['module-boundaries', 'security-posture', 'privacy-posture'],
 	technical_writer: ['style', 'verification-and-evidence'],
 	verifier: ['verification-and-evidence'],
@@ -183,6 +184,7 @@ const expectedRoleConcepts: Record<string, string[]> = {
 // Headings each concept file must carry, pinned so gutting a file's content while keeping its name fails the gate the way a dropped file does.
 const conceptHeadings: Record<string, string[]> = {
 	style: ['## Style standard', '## Formatting', '## Prose and documentation', '## Comments'],
+	simplicity: ['## Simplicity'],
 	'dependency-injection': ['## Dependency injection'],
 	'module-boundaries': ['## Module boundaries'],
 	'type-safety': ['## Type safety'],
@@ -197,16 +199,17 @@ const conceptHeadings: Record<string, string[]> = {
 
 // Distinctive fragments of each concept's body, pinned so gutting a file's content while keeping its headings fails the gate the way a dropped heading does.
 const conceptFragments: Record<string, string[]> = {
-	style: ['Newlines carry semantic meaning', 'A comment earns its place only'],
-	'dependency-injection': ['Construct dependencies at the edge'],
-	'module-boundaries': ['A module is a unit of information hiding', 'Draw boundaries to maximize auditability', 'An external consumer is evidence the module is real'],
+	style: ['Newlines carry semantic meaning', 'A comment earns its place only', 'Do not add a comment block'],
+	simplicity: ['Build the smallest thing that satisfies the task', 'Thoroughness is deeper verification'],
+	'dependency-injection': ['Construct dependencies at the edge', 'Dependency injection is about who constructs a dependency'],
+	'module-boundaries': ['A module is a unit of information hiding', 'Draw boundaries to maximize auditability', 'An external consumer is evidence the module is real', 'Configuration, including environment-derived values, is data'],
 	'type-safety': ['Never use a typecast'],
 	'error-handling': ['Fail fast'],
-	'external-data-validation': ['Treat every value that crosses a trust boundary'],
-	testability: ['Keep decision logic in functions'],
+	'external-data-validation': ['Treat every value that crosses a trust boundary', 'Apply this in proportion to exposure'],
+	testability: ['Keep decision logic in functions', 'Test the logic that can be wrong'],
 	'verification-and-evidence': ['Verification means running the project'],
-	'security-posture': ['Minimize dependencies'],
-	'privacy-posture': ['Default to local processing'],
+	'security-posture': ['Minimize dependencies', 'fix every issue reachable across the trust boundary'],
+	'privacy-posture': ['Default to local processing', 'delete the collection, logging, storage, or egress'],
 	delegation: ['A subagent is a specialist, not a blank assistant'],
 }
 
