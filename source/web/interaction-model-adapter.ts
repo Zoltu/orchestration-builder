@@ -125,11 +125,10 @@ interface OpenCallRecord {
 
 interface ReturnRecord {
 	operation: Operation
-	// The role of the participant the return is addressed to (the caller). An llm_call from this
-	// role is the caller resuming, which settles a lingering return leg.
+	// The role of the participant the return is addressed to (the caller).
+	// An llm_output_start from this role is the caller resuming at its first output byte, which settles a lingering return leg; an llm_call from this role is the turn-completion fallback for logs that predate llm_output_start or output-less turns.
 	callerRole: string | null
-	// Set when a later activity-affecting operation, or an llm_call from the caller, follows this
-	// return — the response leg has been acknowledged and the return is no longer lingering.
+	// Set when a later activity-affecting operation, or an llm_output_start (or fallback llm_call) from the caller, follows this return — the response leg has been acknowledged and the return is no longer lingering.
 	supersededAt: string | null
 }
 
@@ -624,10 +623,19 @@ function deriveIdentityModel(snapshot: RunSnapshot): DerivedModel {
 				materializeTerminal(event, callId, role, 'role', outcome, detailSource, null)
 				break
 			}
-			case 'llm_call': {
+			case 'llm_output_start': {
 				const role = stringField(event.payload, 'role')
 				if (role === null) break
 				settleLingeringIfCaller(role, event.timestamp)
+				settleResolvedLingering(event.timestamp)
+				break
+			}
+			case 'llm_call': {
+				// Turn completion is the fallback settlement: a log without llm_output_start (old runs) or a turn that streamed no output has no earlier signal, so the caller's lingering return settles here when the turn lands.
+				const role = stringField(event.payload, 'role')
+				if (role === null) break
+				settleLingeringIfCaller(role, event.timestamp)
+				settleResolvedLingering(event.timestamp)
 				const usage = usageOf(event.payload)
 				if (usage === null) break
 				const record = findRoleRecord(stringField(event.payload, 'roleId'))

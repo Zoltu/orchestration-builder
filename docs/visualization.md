@@ -80,7 +80,7 @@ The model carries no display prose — only `role`/`kind` identifiers, counters,
 `callChainOf` returns the narrower active path: from the stack root to the most recently started open leaf, following `parentCallId`, so an open sibling never enters it.
 This is what lets a later sibling start beside its parent's other children rather than becoming their descendant.
 `activeOperation` focuses the active stack's latest call or return that belongs to that path (or closes the leaf the path just moved back from), and `activeParticipant` returns its destination; `observe` and `terminate` never affect activity.
-A return lingers as an in-flight response leg until the next activity-affecting operation on its stack, and a duplicate return is ignored: the first return for a `callId` is authoritative.
+A return lingers as an in-flight response leg until the caller resumes producing output (`llm_output_start`, its first streamed output in the next turn) or, for a turn with no such event (an old log or an output-less turn), the caller's `llm_call`; it also settles on any other activity-affecting operation on its stack. A duplicate return is ignored: the first return for a `callId` is authoritative.
 
 ### Metrics live on calls, never on returns
 

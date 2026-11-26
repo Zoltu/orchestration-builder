@@ -898,10 +898,12 @@ async function executeRoleLoop(
 		logEvent(deps.appendLog, 'llm_call_start', { role: context.roleName, roleId: registryEntry.roleId })
 
 		// The streaming tap fans each payload-text delta out through the run-scoped publisher, stamped with this role instance's identity so a client can attribute streamed text to the right role.
+		// llm_output_start is persisted rather than published live so the flow model can settle the caller's lingering return from the log alone at the first output byte; llm_call_start cannot settle it because dispatch only begins the transit, not the acknowledgement of the returned tool.
 		const llmResult = await deps.llmCaller.call({
 			messages,
 			tools: allowedToolsManifests,
 			onDelta: (delta) => deps.publishDelta({ roleId: registryEntry.roleId, role: context.roleName, ...delta }),
+			onOutputStart: () => logEvent(deps.appendLog, 'llm_output_start', { role: context.roleName, roleId: registryEntry.roleId }),
 		})
 
 		const handling = handleLlmResult(llmResult, roleState, deps, context, contextManager, registryEntry.roleId)

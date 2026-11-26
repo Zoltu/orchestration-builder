@@ -144,6 +144,7 @@ describe('applyLogLevel under standard: pass-through', () => {
 			event('run_resumed', { runId: 'run-20260101-000000', resumedFrames: 2 }),
 			event('interrupt', { trigger: 'inquiry', handler: 'inquiry_responder', target: 'coder-1-2', message: 'status?' }),
 			event('llm_call_start', { role: 'coder' }),
+			event('llm_output_start', { role: 'coder', roleId: 'coder-1-2' }),
 			event('agent_call', { parent: 'planner', child: 'coder', depth: 1 }),
 		]
 		for (const original of unaffected) {

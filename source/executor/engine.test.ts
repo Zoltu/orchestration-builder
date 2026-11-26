@@ -64,14 +64,22 @@ function llmUnavailable(message = 'empty response (no content, no tool calls)'):
 class FakeLlm implements LlmCaller {
 	responses: LlmCallResult[] = []
 	calls: Array<{ messages: Message[]; tools?: ToolManifest[] }> = []
-	// Per-call scripted streaming deltas, emitted through the request's onDelta before the scripted response is returned. Absent for a call emits nothing.
+	// Per-call scripted streaming deltas, emitted through the request's onDelta before the scripted response is returned; the first non-reset, non-empty text delta reports an output start through onOutputStart first, mimicking the real caller.
+	// Absent for a call emits nothing.
 	deltasPerCall: LlmStreamDelta[][] = []
 
 	async call(request: LlmRequest): Promise<LlmCallResult> {
 		this.calls.push(request)
 		const deltas = this.deltasPerCall.shift()
 		if (deltas !== undefined) {
-			for (const delta of deltas) request.onDelta?.(delta)
+			let outputStarted = false
+			for (const delta of deltas) {
+				if (!outputStarted && delta.reset !== true && delta.text !== '') {
+					outputStarted = true
+					request.onOutputStart?.()
+				}
+				request.onDelta?.(delta)
+			}
 		}
 		if (this.responses.length === 0) {
 			throw new Error('FakeLlm ran out of responses')
@@ -3177,6 +3185,58 @@ describe('runRole — streamed delta publishing', () => {
 			{ roleId: 'orchestrator-0-1', role: 'orchestrator', field: 'content', text: 'parent text' },
 			{ roleId: 'coder-1-2', role: 'coder', field: 'reasoning', text: 'child thinking' },
 		])
+	})
+	test('logs one llm_output_start with the role identity after llm_call_start and before llm_call', async () => {
+		const guild = buildGuild(
+			{ main: { systemPrompt: 'p', tools: ['finish'] } },
+			'main',
+		)
+		const llm = new FakeLlm()
+		llm.responses = [success([finishCall({ status: 'success', summary: 'Done' })])]
+		llm.deltasPerCall = [
+			[{ field: 'reasoning', text: 'thin' }, { field: 'content', text: 'Hello' }],
+		]
+		const { deps, events } = makeDeps(llm)
+
+		const result = await runRoleCard(deps, {
+			loadedGuild: guild,
+			depth: 0,
+			roleName: 'main',
+			task: 'do it',
+		})
+
+		expect(result.status).toBe('success')
+		const outputStartEvents = events.filter((event) => event.type === 'llm_output_start')
+		expect(outputStartEvents).toHaveLength(1)
+		const outputStart = defined(outputStartEvents[0], 'llm_output_start event')
+		expect(payloadField(outputStart, 'role')).toBe('main')
+		expect(payloadField(outputStart, 'roleId')).toBe('main-0-1')
+		const startIndex = events.findIndex((event) => event.type === 'llm_call_start')
+		const outputStartIndex = events.findIndex((event) => event.type === 'llm_output_start')
+		const callIndex = events.findIndex((event) => event.type === 'llm_call')
+		expect(startIndex).toBeGreaterThanOrEqual(0)
+		expect(outputStartIndex).toBeGreaterThan(startIndex)
+		expect(callIndex).toBeGreaterThan(outputStartIndex)
+	})
+
+	test('logs no llm_output_start when the caller reports no output', async () => {
+		const guild = buildGuild(
+			{ main: { systemPrompt: 'p', tools: ['finish'] } },
+			'main',
+		)
+		const llm = new FakeLlm()
+		llm.responses = [success([finishCall({ status: 'success', summary: 'Done' })])]
+		const { deps, events } = makeDeps(llm)
+
+		const result = await runRoleCard(deps, {
+			loadedGuild: guild,
+			depth: 0,
+			roleName: 'main',
+			task: 'do it',
+		})
+
+		expect(result.status).toBe('success')
+		expect(events.filter((event) => event.type === 'llm_output_start')).toHaveLength(0)
 	})
 })
 

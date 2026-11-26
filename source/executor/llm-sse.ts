@@ -218,6 +218,17 @@ export function streamDeltaOf(event: Record<string, unknown>): { field: 'reasoni
 	return { field: type === 'reasoning_text.delta' ? 'reasoning' : 'content', text: delta }
 }
 
+// Reports whether an SSE event is a recognized, non-empty streamed output delta.
+// Only a recognized delta carrying a non-empty string is output: a malformed or empty delta is not a byte the model produced, and settling a caller on one would remove its return with nothing streamed.
+// Function-call arguments count even though streamDeltaOf deliberately excludes them from the text tap, because a turn can emit only a tool call with no preceding reasoning or content.
+// Lifecycle events, keepalives, argument-done markers, and terminals do not mean the model has started producing output.
+export function beginsModelOutput(event: Record<string, unknown>): boolean {
+	const type = responseEventType(event)
+	if (type !== 'reasoning_text.delta' && type !== 'output_text.delta' && type !== 'function_call_arguments.delta') return false
+	const delta = event['delta']
+	return typeof delta === 'string' && delta !== ''
+}
+
 interface MappedResponsesHistory {
 	instructions: string | undefined
 	input: unknown[]

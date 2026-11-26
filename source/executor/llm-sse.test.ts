@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { createResponsesStreamAccumulator, createSseLineAssembler, mapHistoryToResponsesInput, mapTerminalResponseToCallResult, mapToolManifestsToResponsesTools, OversizedSseLineError, parseSseDataPayload, SSE_MAX_LINE_CHARS, streamDeltaOf, type ResponsesStreamSnapshot } from './llm-sse.ts'
+import { beginsModelOutput, createResponsesStreamAccumulator, createSseLineAssembler, mapHistoryToResponsesInput, mapTerminalResponseToCallResult, mapToolManifestsToResponsesTools, OversizedSseLineError, parseSseDataPayload, SSE_MAX_LINE_CHARS, streamDeltaOf, type ResponsesStreamSnapshot } from './llm-sse.ts'
 import type { Message, ToolManifest } from './types.js'
 
 function itemUnder(snapshot: ResponsesStreamSnapshot, key: string) {
@@ -474,6 +474,43 @@ describe('streamDeltaOf', () => {
 
 	test('an event without a type is not a delta', () => {
 		expect(streamDeltaOf({ delta: 'orphan' })).toBeUndefined()
+	})
+})
+
+describe('beginsModelOutput', () => {
+	test('each recognized non-empty delta begins model output', () => {
+		expect(beginsModelOutput({ type: 'reasoning_text.delta', item_id: 'r1', delta: 'thinking' })).toBe(true)
+		expect(beginsModelOutput({ type: 'output_text.delta', item_id: 'm1', delta: 'Hello' })).toBe(true)
+		expect(beginsModelOutput({ type: 'function_call_arguments.delta', item_id: 'f1', delta: '{"path"' })).toBe(true)
+		expect(beginsModelOutput({ type: 'response.reasoning_text.delta', item_id: 'r1', delta: 'thinking' })).toBe(true)
+		expect(beginsModelOutput({ type: 'response.output_text.delta', item_id: 'm1', delta: 'Hello' })).toBe(true)
+		expect(beginsModelOutput({ type: 'response.function_call_arguments.delta', item_id: 'f1', delta: '{"path"' })).toBe(true)
+	})
+
+	test('a recognized delta type with a missing, non-string, or empty delta is not output', () => {
+		expect(beginsModelOutput({ type: 'output_text.delta' })).toBe(false)
+		expect(beginsModelOutput({ type: 'output_text.delta', delta: 42 })).toBe(false)
+		expect(beginsModelOutput({ type: 'reasoning_text.delta', delta: null })).toBe(false)
+		expect(beginsModelOutput({ type: 'function_call_arguments.delta', delta: '' })).toBe(false)
+		expect(beginsModelOutput({ type: 'output_text.delta', delta: '' })).toBe(false)
+	})
+
+	test('lifecycle, keepalive, argument-done, terminal, and unknown events are not output', () => {
+		const events = [
+			{ type: 'response.created' },
+			{ type: 'response.in_progress' },
+			{ type: 'response.keepalive' },
+			{ type: 'output_item.added', item_id: 'm1', item: { type: 'message' } },
+			{ type: 'function_call_arguments.done', item_id: 'f1', delta: '{}' },
+			{ type: 'output_text.done', item_id: 'm1', delta: 'ignored tail' },
+			{ type: 'response.completed', response: { status: 'completed', output: [] } },
+			{ type: 'totally.made.up', delta: 'nope' },
+			{ type: 'response.some_future.delta', delta: 'x' },
+			{ delta: 'orphan' },
+		]
+		for (const event of events) {
+			expect(beginsModelOutput(event)).toBe(false)
+		}
 	})
 })
 

@@ -142,6 +142,9 @@ export interface LlmRequest {
 	tools?: ToolManifest[]
 	// Streaming tap for turn text: invoked with each recognized payload-text delta as it arrives, and with a `reset` delta immediately before the first delta of every attempt — the first turn and every retry — because a retried stream re-emits its text from zero and a client accumulation must clear. Optional and additive — a caller that omits it simply streams nowhere.
 	onDelta?: (delta: LlmStreamDelta) => void
+	// Fired once per turn when the model starts producing output — the first reasoning, content, or function-call-arguments delta — even when that attempt later fails and retries.
+	// Distinct from onDelta, which excludes function-call arguments and fires for every text delta; a consumer uses this to mark the caller as having resumed work at the first output byte.
+	onOutputStart?: () => void
 }
 
 // One streamed turn-text delta. `reset` is set only on the synthetic empty-content delta that precedes an attempt's first delta, marking that the client's whole accumulation — reasoning and content, not just the named field — must be cleared before appending.

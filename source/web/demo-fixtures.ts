@@ -8,7 +8,8 @@ import { withLiveElapsed } from './static/ts/interaction-model.js'
 // Role and tool names match the bundled guild so the label resolver resolves them through `/api/config`.
 // The interrupt scenarios author `interrupt` events exactly as the engine emits them for a loop-check handler invocation; the operator-inquiry scenario authors the inquiry-trigger `interrupt` the engine emits when an operator question preempts the run, plus the `observe` event the handler's cross-role inspection tool emits between its tool_call and tool_result. Terminate remains an adapter-only event kind (no current executor tool emits it).
 //
-// Scrub granularity: every role invocation emits one `llm_call_start` (the "started working" marker that ends the call's transit phase) and emits `llm_call` only after a `tool_result` or a child `role_finished` (where the completion settles the lingering return — a real structural change).
+// Scrub granularity: every role invocation emits one `llm_call_start` (the "started working" marker that ends the call's transit phase) and emits `llm_call` only after a `tool_result` or a child `role_finished`.
+// The fixtures deliberately omit `llm_output_start`, so they demonstrate the `llm_call` completion fallback that settles the lingering return — still a real structural change.
 // A plain-turn `llm_call` (dispatch → completion with no return between) or a second `llm_call_start` (the call's transit is already settled) would produce a frame structurally identical to the previous one, so they are omitted to keep each scrub step visually distinct.
 
 export interface DemoScenario {

@@ -463,7 +463,7 @@ describe('deriveInteractionModel — llm_call_start transit/working distinction'
 		expect(defined(frame1.operations[0], 'frame1.operations[0]').settledAt).toBe('t1')
 	})
 
-	test('the lingering tool return survives the callee llm_call_start (regression guard)', () => {
+	test('the lingering tool return survives the callee llm_call_start but settles on llm_output_start (regression guard)', () => {
 		const events = [
 			event('t0', 'role_start', { role: 'orchestrator', depth: 0, task: 'write', roleId: 'orchestrator:1', callId: 'role:orchestrator:1' }),
 			event('t1', 'llm_call_start', { role: 'orchestrator', roleId: 'orchestrator:1' }),
@@ -474,15 +474,28 @@ describe('deriveInteractionModel — llm_call_start transit/working distinction'
 			event('t6', 'tool_call', { role: 'coder', tool: 'write_file', arguments: '{}', callId: 'tool:write_file-1', parentCallId: 'role:coder:1' }),
 			event('t7', 'tool_result', { role: 'coder', tool: 'write_file', kind: 'success', result: { kind: 'success', data: {} } , callId: 'tool:write_file-1' }),
 			event('t8', 'llm_call_start', { role: 'coder', roleId: 'coder:1' }),
+			event('t9', 'llm_output_start', { role: 'coder', roleId: 'coder:1' }),
 		]
 		const frame7 = deriveInteractionModel(snapshot(events.slice(0, 8), meta('running')))
 		expect(frame7.operations.filter((o) => o.kind === 'return' && o.lifecycle === 'in_flight').length).toBe(1)
 		// Frame 8 (coder llm_call_start): the coder's call transit settles, but the write_file return must still linger — llm_call_start settles only the call transit, not the lingering return.
 		const frame8 = deriveInteractionModel(snapshot(events.slice(0, 9), meta('running')))
 		expect(frame8.operations.filter((o) => o.kind === 'return' && o.lifecycle === 'in_flight').length).toBe(1)
+		// Frame 9 (coder llm_output_start): the caller resumed producing output, so the write_file return settles at that timestamp and no return remains in flight.
+		const frame9 = deriveInteractionModel(snapshot(events, meta('running')))
+		const writeReturn = defined(frame9.operations.find((o) => o.kind === 'return' && o.callId === 'tool:write_file-1'), 'write_file return')
+		expect(writeReturn.lifecycle).toBe('settled')
+		expect(writeReturn.settledAt).toBe('t9')
+		expect(frame9.operations.filter((o) => o.kind === 'return' && o.lifecycle === 'in_flight').length).toBe(0)
+		const coder = defined(frame9.participants.find((participant) => participant.role === 'coder'), 'coder participant')
+		expect(activeParticipant(frame9)).toBe(coder.id)
+		// A later completion must not move the already-settled leg: the fallback only fills in when no output start preceded the turn.
+		const later = deriveInteractionModel(snapshot([...events, event('t10', 'llm_call', { role: 'coder', usage: { promptTokens: 15, completionTokens: 8, totalTokens: 23 }, roleId: 'coder:1' })], meta('running')))
+		const laterReturn = defined(later.operations.find((o) => o.kind === 'return' && o.callId === 'tool:write_file-1'), 'write_file return')
+		expect(laterReturn.settledAt).toBe('t9')
 	})
 
-	test('the lingering return settles on llm_call completion (the caller resumed), not on llm_call_start', () => {
+	test('the lingering return settles on llm_call completion as the fallback when no llm_output_start exists', () => {
 		const events = [
 			event('t0', 'role_start', { role: 'orchestrator', depth: 0, task: 'write', roleId: 'orchestrator:1', callId: 'role:orchestrator:1' }),
 			event('t1', 'llm_call_start', { role: 'orchestrator', roleId: 'orchestrator:1' }),
@@ -496,7 +509,28 @@ describe('deriveInteractionModel — llm_call_start transit/working distinction'
 			event('t9', 'llm_call', { role: 'coder', usage: { promptTokens: 15, completionTokens: 8, totalTokens: 23 } , roleId: 'coder:1' }),
 		]
 		const frame9 = deriveInteractionModel(snapshot(events.slice(0, 10), meta('running')))
+		const writeReturn = defined(frame9.operations.find((o) => o.kind === 'return' && o.callId === 'tool:write_file-1'), 'write_file return')
+		expect(writeReturn.lifecycle).toBe('settled')
+		expect(writeReturn.settledAt).toBe('t9')
 		expect(frame9.operations.filter((o) => o.kind === 'return' && o.lifecycle === 'in_flight').length).toBe(0)
+	})
+
+	test('a lingering return ignores llm_output_start for a different role', () => {
+		const events = [
+			event('t0', 'role_start', { role: 'orchestrator', depth: 0, task: 'write', roleId: 'orchestrator:1', callId: 'role:orchestrator:1' }),
+			event('t1', 'role_start', { role: 'coder', depth: 1, parent: 'orchestrator', task: 'write file', roleId: 'coder:1', callId: 'role:coder:1', parentCallId: 'role:orchestrator:1' }),
+			event('t2', 'tool_call', { role: 'coder', tool: 'write_file', arguments: '{}', callId: 'tool:write_file-1', parentCallId: 'role:coder:1' }),
+			event('t3', 'tool_result', { role: 'coder', tool: 'write_file', kind: 'success', result: { kind: 'success', data: {} } , callId: 'tool:write_file-1' }),
+			event('t4', 'llm_output_start', { role: 'orchestrator', roleId: 'orchestrator:1' }),
+		]
+		const otherRole = deriveInteractionModel(snapshot(events, meta('running')))
+		const lingering = defined(otherRole.operations.find((o) => o.kind === 'return' && o.callId === 'tool:write_file-1'), 'write_file return')
+		expect(lingering.lifecycle).toBe('in_flight')
+		// The orchestrator's output start is not the caller resuming: only the coder's own output settles the coder's lingering return.
+		const resumed = deriveInteractionModel(snapshot([...events, event('t5', 'llm_output_start', { role: 'coder', roleId: 'coder:1' })], meta('running')))
+		const settled = defined(resumed.operations.find((o) => o.kind === 'return' && o.callId === 'tool:write_file-1'), 'write_file return')
+		expect(settled.lifecycle).toBe('settled')
+		expect(settled.settledAt).toBe('t5')
 	})
 
 	test('a call with only role_start + llm_call (no llm_call_start) stays in transit', () => {
@@ -650,6 +684,48 @@ describe('deriveInteractionModel — interrupts, observes, and terminates', () =
 		// The preempted stack's next operation confirms the leg: it settles and the interrupt stack closes out.
 		const resumed = deriveInteractionModel(snapshot([...events, event('t5', 'tool_call', { role: 'coder', tool: 'read_file', callId: 'tool:read_file:1', parentCallId: 'role:coder:1', arguments: '{}' })], meta('running')))
 		expect(resumed.operations.filter((o) => o.lifecycle === 'in_flight' && o.kind === 'return').length).toBe(0)
+		expect(stacksOf(resumed)).toEqual(['main'])
+		assertHelpersSensible(resumed)
+	})
+
+	test('a resolved interrupt return settles when the resumed caller starts streaming output', () => {
+		const events = [
+			event('t0', 'role_start', { role: 'orchestrator', depth: 0, task: 'the task', roleId: 'orchestrator:1', callId: 'role:orchestrator:1' }),
+			event('t1', 'role_start', { role: 'coder', depth: 1, parent: 'orchestrator', task: 'code', roleId: 'coder:1', callId: 'role:coder:1', parentCallId: 'role:orchestrator:1' }),
+			event('t2', 'interrupt', {callId: 'interrupt:1', parentCallId: 'role:coder:1' }),
+			event('t3', 'role_start', { role: 'loop_detector', depth: 1, task: 'detect', roleId: 'loop_detector:1', callId: 'role:loop_detector:1', parentCallId: 'interrupt:1' }),
+			event('t4', 'role_finished', { role: 'loop_detector', status: 'success', summary: 'no loop', callId: 'role:loop_detector:1' }),
+			event('t5', 'llm_call_start', { role: 'coder', roleId: 'coder:1' }),
+			event('t6', 'llm_output_start', { role: 'coder', roleId: 'coder:1' }),
+		]
+		// The handler's return moved to the resolved-stack list when the interrupt popped; llm_call_start alone leaves it in flight, so the resolved row is still rendered.
+		const beforeOutput = deriveInteractionModel(snapshot(events.slice(0, 6), meta('running')))
+		expect(beforeOutput.operations.filter((o) => o.kind === 'return' && o.lifecycle === 'in_flight')).toHaveLength(1)
+		const resumed = deriveInteractionModel(snapshot(events, meta('running')))
+		const interruptReturn = defined(resumed.operations.find((o) => o.kind === 'return'), 'interrupt return')
+		expect(interruptReturn.lifecycle).toBe('settled')
+		expect(interruptReturn.settledAt).toBe('t6')
+		expect(resumed.operations.filter((o) => o.kind === 'return' && o.lifecycle === 'in_flight')).toHaveLength(0)
+		expect(stacksOf(resumed)).toEqual(['main'])
+		assertHelpersSensible(resumed)
+	})
+
+	test('a resolved interrupt return settles on the llm_call fallback when no output start exists', () => {
+		const events = [
+			event('t0', 'role_start', { role: 'orchestrator', depth: 0, task: 'the task', roleId: 'orchestrator:1', callId: 'role:orchestrator:1' }),
+			event('t1', 'role_start', { role: 'coder', depth: 1, parent: 'orchestrator', task: 'code', roleId: 'coder:1', callId: 'role:coder:1', parentCallId: 'role:orchestrator:1' }),
+			event('t2', 'interrupt', {callId: 'interrupt:1', parentCallId: 'role:coder:1' }),
+			event('t3', 'role_start', { role: 'loop_detector', depth: 1, task: 'detect', roleId: 'loop_detector:1', callId: 'role:loop_detector:1', parentCallId: 'interrupt:1' }),
+			event('t4', 'role_finished', { role: 'loop_detector', status: 'success', summary: 'no loop', callId: 'role:loop_detector:1' }),
+			event('t5', 'llm_call_start', { role: 'coder', roleId: 'coder:1' }),
+			event('t6', 'llm_call', { role: 'coder', usage: { promptTokens: 15, completionTokens: 8, totalTokens: 23 }, roleId: 'coder:1' }),
+		]
+		const beforeCompletion = deriveInteractionModel(snapshot(events.slice(0, 6), meta('running')))
+		expect(beforeCompletion.operations.filter((o) => o.kind === 'return' && o.lifecycle === 'in_flight')).toHaveLength(1)
+		const resumed = deriveInteractionModel(snapshot(events, meta('running')))
+		const interruptReturn = defined(resumed.operations.find((o) => o.kind === 'return'), 'interrupt return')
+		expect(interruptReturn.lifecycle).toBe('settled')
+		expect(interruptReturn.settledAt).toBe('t6')
 		expect(stacksOf(resumed)).toEqual(['main'])
 		assertHelpersSensible(resumed)
 	})

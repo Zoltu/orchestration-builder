@@ -721,6 +721,120 @@ describe('createLlmCaller streaming deltas', () => {
 	})
 })
 
+describe('createLlmCaller output start', () => {
+	test('onOutputStart fires once before the first delta on the first reasoning, content, or function-argument delta', async () => {
+		const scripts = [
+			{
+				chunks: encodedChunks([
+					dataLine({ type: 'response.created' }),
+					dataLine({ type: 'reasoning_text.delta', item_id: 'r1', delta: 'thin' }),
+					dataLine({ type: 'reasoning_text.delta', item_id: 'r1', delta: 'king' }),
+					dataLine(completedEvent([
+						{ type: 'reasoning', content: [{ type: 'reasoning_text', text: 'thinking' }] },
+						{ type: 'message', content: [{ type: 'output_text', text: 'answer' }] },
+					])),
+				]),
+				expectDeltas: true,
+			},
+			{
+				chunks: encodedChunks([
+					dataLine({ type: 'response.created' }),
+					dataLine({ type: 'output_text.delta', item_id: 'm1', delta: 'Hel' }),
+					dataLine({ type: 'output_text.delta', item_id: 'm1', delta: 'lo' }),
+					dataLine(completedEvent([{ type: 'message', content: [{ type: 'output_text', text: 'Hello' }] }])),
+				]),
+				expectDeltas: true,
+			},
+			{
+				chunks: encodedChunks([
+					dataLine({ type: 'response.created' }),
+					dataLine({ type: 'function_call_arguments.delta', item_id: 'f1', delta: '{"path"' }),
+					dataLine({ type: 'function_call_arguments.delta', item_id: 'f1', delta: ':"a.ts"}' }),
+					dataLine(completedEvent([{ type: 'function_call', call_id: 'call_7', name: 'read_file', arguments: '{"path":"a.ts"}' }])),
+				]),
+				expectDeltas: false,
+			},
+		]
+		for (const script of scripts) {
+			const wire = createFakeWire([streamResponse(script.chunks)])
+			const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+			const ordered: Array<'start' | 'delta'> = []
+			const result = await caller.call({
+				messages: [],
+				onOutputStart: () => { ordered.push('start') },
+				onDelta: () => { ordered.push('delta') },
+			})
+			expect(result.kind).toBe('success')
+			expect(ordered[0]).toBe('start')
+			expect(ordered.filter((entry) => entry === 'start')).toHaveLength(1)
+			if (script.expectDeltas) {
+				expect(ordered.indexOf('delta')).toBeGreaterThan(ordered.indexOf('start'))
+			} else {
+				expect(ordered).toEqual(['start'])
+			}
+		}
+	})
+
+	test('onOutputStart does not fire for a stream with only lifecycle, keepalive, and argument-done events', async () => {
+		const wire = createFakeWire([streamResponse(encodedChunks([
+			dataLine({ type: 'response.created' }),
+			dataLine({ type: 'response.in_progress' }),
+			dataLine({ type: 'output_item.added', item_id: 'm1', item: { type: 'message' } }),
+			dataLine({ type: 'function_call_arguments.done', item_id: 'f1', arguments: '{}' }),
+			dataLine({ type: 'response.unexpected_delta' }),
+			': keep-alive\n\n',
+			dataLine(completedEvent([{ type: 'message', content: [{ type: 'output_text', text: 'answer' }] }])),
+		]))])
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		let starts = 0
+		const result = await caller.call({ messages: [], onOutputStart: () => { starts++ } })
+		expect(result.kind).toBe('success')
+		expect(starts).toBe(0)
+	})
+
+	test('onOutputStart fires at most once when an attempt that streamed output is discarded and retried', async () => {
+		const degenerate = encodedChunks([
+			dataLine({ type: 'reasoning_text.delta', item_id: 'r1', delta: 'burned budget' }),
+			dataLine(completedEvent([])),
+		])
+		const wire = createFakeWire([streamResponse(degenerate), streamResponse(happyPathChunks())])
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		let starts = 0
+		const result = await caller.call({ messages: [], onOutputStart: () => { starts++ } })
+		expect(result.kind).toBe('success')
+		expect(wire.requests).toHaveLength(2)
+		expect(starts).toBe(1)
+	})
+
+	test('a throwing onOutputStart rejects with the callback error instead of a provider failure and releases the stream', async () => {
+		let cancelled = false
+		const wire = createFakeWire([streamResponse(happyPathChunks(), () => { cancelled = true })])
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const failure = new Error('log write failed')
+		await expect(caller.call({ messages: [], onOutputStart: () => { throw failure } })).rejects.toBe(failure)
+		expect(cancelled).toBe(true)
+	})
+
+	test('a throwing onDelta rejects with the callback error instead of a provider failure and releases the stream', async () => {
+		let cancelled = false
+		const wire = createFakeWire([streamResponse(happyPathChunks(), () => { cancelled = true })])
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const failure = new Error('client push failed')
+		await expect(caller.call({ messages: [], onDelta: () => { throw failure } })).rejects.toBe(failure)
+		expect(cancelled).toBe(true)
+	})
+
+	test('onOutputStart fires on a later attempt when earlier attempts produced no output', async () => {
+		const wire = createFakeWire([streamResponse(encodedChunks([dataLine(completedEvent([]))])), streamResponse(happyPathChunks())])
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		let starts = 0
+		const result = await caller.call({ messages: [], onOutputStart: () => { starts++ } })
+		expect(result.kind).toBe('success')
+		expect(wire.requests).toHaveLength(2)
+		expect(starts).toBe(1)
+	})
+})
+
 describe('createLlmCaller result mapping', () => {
 	test('a plain completed stream maps usage without cached tokens and a stop finish reason', async () => {
 		const wire = createFakeWire([streamResponse(encodedChunks([

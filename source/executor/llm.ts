@@ -1,5 +1,5 @@
 import type { LlmCallResult, LlmRequest, LlmUsage, ResolvedModelConfig } from './types.js'
-import { createResponsesStreamAccumulator, createSseLineAssembler, mapHistoryToResponsesInput, mapTerminalResponseToCallResult, mapToolManifestsToResponsesTools, OversizedSseLineError, parseSseDataPayload, streamDeltaOf, type ResponsesStreamSnapshot, type SseDataPayload } from './llm-sse.js'
+import { beginsModelOutput, createResponsesStreamAccumulator, createSseLineAssembler, mapHistoryToResponsesInput, mapTerminalResponseToCallResult, mapToolManifestsToResponsesTools, OversizedSseLineError, parseSseDataPayload, streamDeltaOf, type ResponsesStreamSnapshot, type SseDataPayload } from './llm-sse.js'
 import { classifyProviderFailure, classifyStreamProviderFailure, hasBillingSignature, type ProviderFailureClassification } from './provider-failure.js'
 import { asRecord, isObject, safeJsonParse } from './validation.js'
 
@@ -254,6 +254,17 @@ class LlmStreamIdleTimeoutError extends Error {
 	}
 }
 
+// A consumer callback (the streaming tap or the output-start signal) can fail on something unrelated to the wire — a log write, a client push.
+// Wrapping it keeps the stream's catch from misreporting that failure as a provider collapse, which would suspend the run and hide the real error.
+class StreamConsumerCallbackError extends Error {
+	readonly original: unknown
+	constructor(original: unknown) {
+		super('a stream consumer callback threw')
+		this.name = 'StreamConsumerCallbackError'
+		this.original = original
+	}
+}
+
 type StreamReadResult = Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>['read']>>
 
 // One reader.read() raced against the idle timer: the timer's rejection is what aborts a wedged read, and the read's own later settlement falls away (its handlers only cancel the timer and settle an already-settled promise), so neither side can leak an unhandled rejection.
@@ -273,12 +284,28 @@ function readWithIdleTimeout(reader: ReadableStreamDefaultReader<Uint8Array>, id
 	})
 }
 
-// Folds one 2xx SSE stream to its mapped call result. Reading stops at the first terminal marker — the [DONE] sentinel or an accumulated terminal event — and the reader is cancelled so the underlying connection is released without draining the tail. Each read is raced against an idle timeout that resets on every delivered chunk, so a stalled stream is cut without an overall deadline on a slow-but-flowing one. An idle timeout is returned as the stream_idle_timeout outcome for the caller's retry loop; every other stream-phase failure (a rejected read, an over-cap line) maps to a provider failure instead of escaping: a throw out of here would reach run submission's fatal path and kill the run. The optional onDelta fires after accumulator.apply for each recognized payload-text delta, in stream order.
-async function consumeResponsesStream(stream: ReadableStream<Uint8Array>, options: { idleTimeoutMs: number; scheduleTimeout: ScheduleTimeout; onDelta?: (delta: { field: 'reasoning' | 'content'; text: string }) => void }): Promise<LlmCallResult | StreamIdleTimeout | StreamProviderFailure> {
+// Folds one 2xx SSE stream to its mapped call result.
+// Reading stops at the first terminal marker — the [DONE] sentinel or an accumulated terminal event — and the reader is cancelled so the underlying connection is released without draining the tail.
+// Each read is raced against an idle timeout that resets on every delivered chunk, so a stalled stream is cut without an overall deadline on a slow-but-flowing one.
+// An idle timeout is returned as the stream_idle_timeout outcome for the caller's retry loop; every other stream-phase failure (a rejected read, an over-cap line) maps to a provider failure instead of escaping, because a throw out of here would reach run submission's fatal path and kill the run.
+// The exception is a consumer callback's failure: it is rethrown unchanged so a log-write or client-push error cannot masquerade as a provider collapse.
+// The optional onDelta fires after accumulator.apply for each recognized payload-text delta, in stream order; onOutputStart fires at most once per stream, before the first of those deltas or the first function-call-arguments delta.
+async function consumeResponsesStream(stream: ReadableStream<Uint8Array>, options: { idleTimeoutMs: number; scheduleTimeout: ScheduleTimeout; onDelta?: (delta: { field: 'reasoning' | 'content'; text: string }) => void; onOutputStart?: () => void }): Promise<LlmCallResult | StreamIdleTimeout | StreamProviderFailure> {
 	const decoder = new TextDecoder()
 	const assembler = createSseLineAssembler()
 	const accumulator = createResponsesStreamAccumulator()
 	const reader = stream.getReader()
+	const onDelta = options.onDelta
+	const onOutputStart = options.onOutputStart
+	let outputStartFired = false
+
+	function invokeConsumerCallback(callback: () => void): void {
+		try {
+			callback()
+		} catch (error) {
+			throw new StreamConsumerCallbackError(error)
+		}
+	}
 
 	function applyPayload(payload: SseDataPayload): boolean {
 		if (payload.kind === 'skip') return false
@@ -286,9 +313,13 @@ async function consumeResponsesStream(stream: ReadableStream<Uint8Array>, option
 		if (payload.kind === 'error') accumulator.recordError(payload.value)
 		else {
 			accumulator.apply(payload.value)
-			if (options.onDelta !== undefined) {
+			if (!outputStartFired && beginsModelOutput(payload.value)) {
+				outputStartFired = true
+				if (onOutputStart !== undefined) invokeConsumerCallback(onOutputStart)
+			}
+			if (onDelta !== undefined) {
 				const delta = streamDeltaOf(payload.value)
-				if (delta !== undefined) options.onDelta(delta)
+				if (delta !== undefined) invokeConsumerCallback(() => onDelta(delta))
 			}
 		}
 		return accumulator.snapshot().terminal !== 'none'
@@ -317,6 +348,8 @@ async function consumeResponsesStream(stream: ReadableStream<Uint8Array>, option
 			for (const line of assembler.finish()) applyPayload(parseSseDataPayload(line))
 		}
 	} catch (error) {
+		// A consumer callback's failure is the caller's own bug or I/O failure, not a stream collapse; rethrowing the original keeps it out of the provider-failure mapping and the suspension path.
+		if (error instanceof StreamConsumerCallbackError) throw error.original
 		// The idle timeout is a liveness failure the caller retries, not a stream collapse, so it is surfaced as its own outcome rather than folded into a provider failure.
 		const snapshot = accumulator.snapshot()
 		if (error instanceof LlmStreamIdleTimeoutError) return { kind: 'stream_idle_timeout', message: error.message, partialOutput: snapshot.items.size > 0 }
@@ -362,6 +395,13 @@ export function createLlmCaller(model: ResolvedModelConfig, apiKey: string | und
 
 		const maxAttempts = 3
 		const onDelta = request.onDelta
+		// The output-start signal is per turn, not per attempt: a retry re-streams from zero, and the consumer only needs to hear once that the caller has begun producing output.
+		let outputStarted = false
+		const signalOutputStart = (): void => {
+			if (outputStarted) return
+			outputStarted = true
+			if (request.onOutputStart !== undefined) request.onOutputStart()
+		}
 		let attempt = 0
 		let lastError: string | undefined
 		// The retry spend accumulates across the loop: an attempt that ran to a completed terminal was billed at least the full prompt even though its degenerate response is thrown away, so its reported usage is summed here and rides the returned result as retry spend (stream failures and failed connects have no completed terminal, so they have no usage to collect).
@@ -426,7 +466,7 @@ export function createLlmCaller(model: ResolvedModelConfig, apiKey: string | und
 				continue
 			}
 
-			const consumed = await consumeResponsesStream(response.stream, { idleTimeoutMs: LLM_STREAM_IDLE_TIMEOUT_MS, scheduleTimeout: dependencies.scheduleTimeout, onDelta: emitAttemptDelta })
+			const consumed = await consumeResponsesStream(response.stream, { idleTimeoutMs: LLM_STREAM_IDLE_TIMEOUT_MS, scheduleTimeout: dependencies.scheduleTimeout, onDelta: emitAttemptDelta, onOutputStart: signalOutputStart })
 			// An idle timeout is a transport-liveness failure like a failed connect. Once deltas have landed, a retry could duplicate generation and bill it again, so the run suspends instead; before any delta it is retried with backoff like a failed connect.
 			if (consumed.kind === 'stream_idle_timeout') {
 				lastError = consumed.message
