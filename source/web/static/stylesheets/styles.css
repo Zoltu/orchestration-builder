@@ -2604,7 +2604,7 @@ li:last-child {
 }
 
 /* --- Human question modal --------------------------------------------------- */
-/* A per-run-view overlay that makes a pending ask_human question unmissable. It is scoped to the run view (the flow area), not the whole page: the overlay's containing block is `.pb-flow` (position: relative), so the backdrop covers the flow area only, so the rest of the page stays usable while the modal is open. The card carries the question and its context as sanitized Markdown (rendered through the same pipeline as the rest of the prose) and the answer input is trusted operator input. Colors read the visual tokens so it follows the light/dark theme. */
+/* A per-run-view overlay that makes a pending ask_human question unmissable. It is scoped to the run view (the flow area), not the whole page: the overlay's containing block is `.pb-flow` (position: relative), so the backdrop covers the flow area only, so the rest of the page stays usable while the modal is open. The card carries the context (or the assistant fallback) and then the question as sanitized Markdown (rendered through the same pipeline as the rest of the prose) and the answer input is trusted operator input. Colors read the visual tokens so it follows the light/dark theme. */
 
 /* The flow area is the overlay's containing block so the backdrop covers exactly the run view. */
 .pb-flow {
@@ -2681,6 +2681,12 @@ li:last-child {
 
 .question-modal-question.markdown p {
 	margin: 0.2rem 0;
+}
+
+/* The context or fallback now precedes the question, so give the final question its own breathing room. */
+.question-modal-context + .question-modal-question,
+.question-modal-fallback + .question-modal-question {
+	margin-top: var(--space-3);
 }
 
 /* The fallback block mirrors the context aside but names its source with a fixed, trusted label; its content keeps the shared muted Markdown treatment and flows with the card's own scroll rather than a nested one. */

@@ -1,6 +1,6 @@
 // Modal for a pending live or parked `ask_human` question.
 //
-// The overlay is either scoped to the run view (absolute inset 0 within `.pb-flow`) or viewport-wide through `fixed`; the app-shell prompt controller uses the fixed variant so live and parked prompts render on every screen and before WatchScreen's placeholder/terminal early returns. It renders the question text and its optional context as sanitized Markdown (via the `renderMarkdown` closure passed in, the same pipeline the product client uses) and the answer input is trusted operator input sent verbatim — never rendered back as Markdown from an untrusted source. When no explicit context was supplied, it renders the same turn's visible assistant text under a fixed label instead, again through the sanitized pipeline. See docs/security.md "Web client rendering pipeline".
+// The overlay is either scoped to the run view (absolute inset 0 within `.pb-flow`) or viewport-wide through `fixed`; the app-shell prompt controller uses the fixed variant so live and parked prompts render on every screen and before WatchScreen's placeholder/terminal early returns. It renders the optional context (or the assistant fallback) and then the question text as sanitized Markdown (via the `renderMarkdown` closure passed in, the same pipeline the product client uses) and the answer input is trusted operator input sent verbatim — never rendered back as Markdown from an untrusted source. When no explicit context was supplied, it renders the same turn's visible assistant text under a fixed label instead, again through the sanitized pipeline. See docs/security.md "Web client rendering pipeline".
 //
 // `h` and `renderMarkdown` are passed in rather than imported so the component stays free of hyperapp and showdown coupling and is exercisable in tests with fakes (mirroring the run-stage views and markdown.js). The submit handler is supplied by the caller: in the demo harness it advances the frame (the scenario's next frame models the answered state); in the product client it will POST to `/api/answer`.
 
@@ -42,7 +42,7 @@ export interface QuestionModalProps {
 	onAnswerInput?: unknown
 }
 
-// The modal overlay: a backdrop over the run view plus a centered card carrying the question, its context, and the answer form. The card names which run is asking (`runLabel`). The answer textarea carries `autofocus` so the operator can type immediately without hunting for focus; `answerPending` disables the form while a submit is in flight (the product client's POST path; the harness answers instantly). `onClose` is wired to the backdrop click, an explicit Close button, and Escape on the dialog so the operator can dismiss a pending question without answering it — the Question affordance stays on the answerer node so the modal is re-openable, mirroring the result modal's dismiss path.
+// The modal overlay: a backdrop over the run view plus a centered card carrying its context (or assistant fallback), the question, and the answer form. The card names which run is asking (`runLabel`). The answer textarea carries `autofocus` so the operator can type immediately without hunting for focus; `answerPending` disables the form while a submit is in flight (the product client's POST path; the harness answers instantly). `onClose` is wired to the backdrop click, an explicit Close button, and Escape on the dialog so the operator can dismiss a pending question without answering it — the Question affordance stays on the answerer node so the modal is re-openable, mirroring the result modal's dismiss path.
 export function QuestionModal(h: LooseH, props: QuestionModalProps): Vnode {
 	const question = props.question
 	const runLabel = props.runLabel
@@ -78,7 +78,6 @@ export function QuestionModal(h: LooseH, props: QuestionModalProps): Vnode {
 			h('p', { class: 'question-modal-heading', id: QUESTION_MODAL_HEADING_ID }, runLabel !== null && runLabel !== undefined && runLabel !== ''
 				? `Question from ${runLabel}`
 				: 'Question'),
-			h('div', { class: 'question-modal-question markdown' }, renderMarkdown(question.question)),
 			context !== null
 				? h('div', { class: 'question-modal-context question-context markdown' }, renderMarkdown(context))
 				: null,
@@ -88,6 +87,7 @@ export function QuestionModal(h: LooseH, props: QuestionModalProps): Vnode {
 					h('div', { class: 'question-modal-fallback-content question-context markdown' }, renderMarkdown(assistantFallback)),
 				])
 				: null,
+			h('div', { class: 'question-modal-question markdown' }, renderMarkdown(question.question)),
 			h('form', { class: 'question-modal-form', onsubmit: onSubmit }, [
 				h('textarea', { rows: '4', placeholder: 'your answer', autofocus: true, disabled: answerPending, ...controlledAnswer }),
 				h('div', { class: 'question-modal-actions' }, [

@@ -100,6 +100,33 @@ describe('QuestionModal', () => {
 		expect(allByTag(modal, 'div').find((d) => d.props.class === 'question-modal-fallback')).toBeUndefined()
 	})
 
+	test('renders the context or fallback before the question, and the question before the form', () => {
+		const cases = [
+			{ pending: { question: 'which CI?', context: 'explicit context' }, contentClass: 'question-modal-context question-context markdown' },
+			{ pending: { question: 'which CI?', assistantFallback: 'fallback text' }, contentClass: 'question-modal-fallback' },
+		]
+		for (const { pending, contentClass } of cases) {
+			const modal: Vnode = QuestionModal(fakeH, { question: pending, runLabel: 'run-1', renderMarkdown: fakeRenderMarkdown, onSubmit: () => undefined })
+			const card = defined(allByTag(modal, 'div').find((d) => d.props.class === 'question-modal-card'), 'card')
+			const children = card.children.filter(isVnode)
+			const indexOfClass = (className: string): number => children.findIndex((child) => child.props.class === className)
+			const contentIndex = indexOfClass(contentClass)
+			const questionIndex = indexOfClass('question-modal-question markdown')
+			const formIndex = indexOfClass('question-modal-form')
+			expect(contentIndex).toBeGreaterThan(-1)
+			expect(questionIndex).toBeGreaterThan(contentIndex)
+			expect(formIndex).toBeGreaterThan(questionIndex)
+			expect(defined(children[contentIndex], 'content').props.class).toBe(contentClass)
+			expect(defined(children[questionIndex], 'question').props.class).toBe('question-modal-question markdown')
+			const first = defined(children[0], 'first')
+			const last = defined(children[children.length - 1], 'last')
+			expect(first.tag).toBe('p')
+			expect(first.props.class).toBe('question-modal-heading')
+			expect(last.tag).toBe('form')
+			expect(last.props.class).toBe('question-modal-form')
+		}
+	})
+
 	test('renders the fallback with its fixed label when context is absent', () => {
 		const fallbackOnly = { id: 'q1', question: 'which CI?', assistantFallback: 'the previous assistant message', askedAt: 't1' }
 		const modal: Vnode = QuestionModal(fakeH, { question: fallbackOnly, runLabel: 'run-1', renderMarkdown: fakeRenderMarkdown, onSubmit: () => undefined })
