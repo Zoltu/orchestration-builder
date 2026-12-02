@@ -640,7 +640,7 @@ describe('createCheckpointRecorder', () => {
 			tools: [],
 		},
 		deployment: {
-			model: { name: 'm', apiBase: 'http://x', contextWindow: 32768, generation: {} },
+			model: { name: 'm', apiBase: 'http://x', contextWindow: 32768, supportsImageInput: false, generation: {} },
 			executor: { maxAgentDepth: 8, defaultToolTimeoutSeconds: 30, maxCompactionAttempts: 5 },
 			contextPolicy: { maxToolOutputChars: 4000 },
 		},

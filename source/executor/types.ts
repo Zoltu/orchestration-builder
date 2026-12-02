@@ -39,6 +39,8 @@ export interface ModelConfig {
 	name?: string
 	apiBase: string
 	contextWindow?: number
+	// Overrides modality discovery from the model API. Absent means the model API's advertised input modalities decide (see model-resolution.ts).
+	supportsImageInput?: boolean
 	generation: GenerationConfig
 }
 
@@ -47,6 +49,7 @@ export interface ResolvedModelConfig {
 	name: string
 	apiBase: string
 	contextWindow: number
+	supportsImageInput: boolean
 	generation: GenerationConfig
 }
 

@@ -13,7 +13,7 @@ function guildFor(contextWindow: number, maxTokens: number | undefined, contextP
 	return {
 		config: { entryRole: 'main', roles: {}, tools: [] },
 		deployment: {
-			model: { name: 'm', apiBase: 'http://x', contextWindow, generation: maxTokens !== undefined ? { maxTokens } : {} },
+			model: { name: 'm', apiBase: 'http://x', contextWindow, supportsImageInput: false, generation: maxTokens !== undefined ? { maxTokens } : {} },
 			executor: {
 				maxAgentDepth,
 				defaultToolTimeoutSeconds: 30,

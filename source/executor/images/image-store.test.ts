@@ -2,8 +2,15 @@ import { describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import * as path from 'node:path'
 import type { ImageReference } from '../types.js'
-import { isImageReference, MAX_IMAGE_DATA_URL_CHARS } from './image-reference.js'
-import { imageExtensionForMimeType } from './image-reference.js'
+import {
+	imageDataUrlWithinLimits,
+	imageExtensionForMimeType,
+	isImageReference,
+	MAX_IMAGE_DATA_URL_CHARS,
+	MAX_IMAGE_DECODED_BYTES,
+	MAX_IMAGE_DIMENSION,
+	MAX_IMAGE_ENCODED_BYTES,
+} from './image-reference.js'
 import {
 	assertPathWithinDirectory,
 	dataUrlLengthWithinLimit,
@@ -76,12 +83,14 @@ describe('isImageReference', () => {
 		for (const reference of malformed) expect(isImageReference(reference)).toBe(false)
 	})
 
-	test('rejects zero, negative, oversized, and over-budget dimensions', () => {
+	test('accepts the processor edge and rejects larger or over-budget dimensions', () => {
+		expect(isImageReference({ ...VALID_REFERENCE, width: MAX_IMAGE_DIMENSION, height: MAX_IMAGE_DIMENSION })).toBe(true)
 		const malformed = [
 			{ ...VALID_REFERENCE, width: 0 },
 			{ ...VALID_REFERENCE, height: -1 },
+			{ ...VALID_REFERENCE, width: MAX_IMAGE_DIMENSION + 1 },
 			{ ...VALID_REFERENCE, width: 100_001 },
-			{ ...VALID_REFERENCE, width: 100_000, height: 100_000 },
+			{ ...VALID_REFERENCE, width: MAX_IMAGE_DIMENSION, height: MAX_IMAGE_DIMENSION + 1 },
 			{ ...VALID_REFERENCE, width: 1.5 },
 		]
 		for (const reference of malformed) expect(isImageReference(reference)).toBe(false)
@@ -148,6 +157,15 @@ describe('parseDataUrl', () => {
 		expect(dataUrlLengthWithinLimit(MAX_IMAGE_DATA_URL_CHARS)).toBe(true)
 		expect(dataUrlLengthWithinLimit(MAX_IMAGE_DATA_URL_CHARS + 1)).toBe(false)
 		expect(() => parseDataUrl('x'.repeat(MAX_IMAGE_DATA_URL_CHARS + 1))).toThrow('provider limit')
+	})
+
+	test('enforces the shared encoded and decoded size caps at their boundaries', () => {
+		const prefix = 'data:image/png;base64,'
+		const atEncodedCap = prefix + 'A'.repeat(MAX_IMAGE_ENCODED_BYTES)
+		const overEncodedCap = prefix + 'A'.repeat(MAX_IMAGE_ENCODED_BYTES + 4)
+		expect(imageDataUrlWithinLimits(atEncodedCap)).toBe(true)
+		expect(imageDataUrlWithinLimits(overEncodedCap)).toBe(false)
+		expect(Math.floor((MAX_IMAGE_ENCODED_BYTES * 3) / 4)).toBe(MAX_IMAGE_DECODED_BYTES)
 	})
 })
 

@@ -87,12 +87,32 @@ describe('parseModelInfo', () => {
 		const models = parseModelInfo({ data: [{ id: 'zero', context_length: 0 }, { id: 'negative', context_length: -5 }, { id: 'nan', context_length: Number.NaN }, { id: 'string', context_length: 'big' }] })
 		expect(models).toEqual([{ id: 'zero' }, { id: 'negative' }, { id: 'nan' }, { id: 'string' }])
 	})
+
+	test('reads the PPQ and llama.cpp modality shape from architecture.input_modalities', () => {
+		const models = parseModelInfo({ data: [{ id: 'vision', architecture: { input_modalities: ['text', 'image', 'file'] } }] })
+		expect(models).toEqual([{ id: 'vision', inputModalities: ['text', 'image', 'file'] }])
+	})
+
+	test('falls back to top-level input_modalities when architecture carries none', () => {
+		const models = parseModelInfo({ data: [{ id: 'top-level', input_modalities: ['text', 'image'] }] })
+		expect(models).toEqual([{ id: 'top-level', inputModalities: ['text', 'image'] }])
+	})
+
+	test('prefers architecture.input_modalities over a top-level list and keeps only string values', () => {
+		const models = parseModelInfo({ data: [{ id: 'both', architecture: { input_modalities: ['text', 'image', 42] }, input_modalities: ['text'] }] })
+		expect(models).toEqual([{ id: 'both', inputModalities: ['text', 'image'] }])
+	})
+
+	test('leaves input modalities absent when the catalog exposes none', () => {
+		const models = parseModelInfo({ data: [{ id: 'together-style', context_length: 8192 }] })
+		expect(models).toEqual([{ id: 'together-style', contextWindow: 8192 }])
+	})
 })
 
 describe('resolveModelConfig', () => {
 	test('completes from configuration: present values pass through untouched', () => {
 		const resolved = resolveModelConfig(completeModel, notProbed())
-		expect(resolved).toEqual({ name: 'm', apiBase: 'http://x/v1', contextWindow: 32768, generation: { temperature: 0.2, maxTokens: 512 } })
+		expect(resolved).toEqual({ name: 'm', apiBase: 'http://x/v1', contextWindow: 32768, supportsImageInput: false, generation: { temperature: 0.2, maxTokens: 512 } })
 	})
 
 	test('an API-reported context window overrides a differing configured one', () => {
@@ -139,7 +159,7 @@ describe('resolveModelConfig', () => {
 
 	test('a failed probe falls back to complete configuration', () => {
 		const resolved = resolveModelConfig(completeModel, failedProbe('connection refused'))
-		expect(resolved).toEqual({ name: 'm', apiBase: 'http://x/v1', contextWindow: 32768, generation: { temperature: 0.2, maxTokens: 512 } })
+		expect(resolved).toEqual({ name: 'm', apiBase: 'http://x/v1', contextWindow: 32768, supportsImageInput: false, generation: { temperature: 0.2, maxTokens: 512 } })
 	})
 
 	test('a missing name distinguishes an unreachable API from one that does not report it', () => {
@@ -172,6 +192,61 @@ describe('resolveModelConfig', () => {
 		const negative: ModelConfig = { name: 'm', apiBase, contextWindow: -5, generation: {} }
 		const resolvedNegative = resolveModelConfig(negative, probeWith([{ id: 'm', contextWindow: 4096 }]))
 		expect(resolvedNegative.contextWindow).toBe(4096)
+	})
+})
+
+describe('resolveImageInput', () => {
+	test('a PPQ-shaped model with architecture.input_modalities containing image supports image input from the API', () => {
+		const configured: ModelConfig = { name: 'vision', apiBase, contextWindow: 8192, generation: {} }
+		const resolved = resolveModelConfig(configured, probeWith([{ id: 'vision', inputModalities: ['text', 'image', 'file'] }]))
+		expect(resolved.supportsImageInput).toBe(true)
+	})
+
+	test('a llama.cpp-shaped model with text,image,file modalities supports image input', () => {
+		const configured: ModelConfig = { name: 'llama', apiBase, contextWindow: 8192, generation: {} }
+		const resolved = resolveModelConfig(configured, probeWith([{ id: 'llama', inputModalities: ['text', 'image', 'file'] }]))
+		expect(resolved.supportsImageInput).toBe(true)
+	})
+
+	test('a listing without modality metadata leaves image input unsupported', () => {
+		const configured: ModelConfig = { name: 'together-style', apiBase, contextWindow: 8192, generation: {} }
+		const resolved = resolveModelConfig(configured, probeWith([{ id: 'together-style' }]))
+		expect(resolved.supportsImageInput).toBe(false)
+	})
+
+	test('text-only modality metadata means no image input', () => {
+		const configured: ModelConfig = { name: 'text-only', apiBase, contextWindow: 8192, generation: {} }
+		const resolved = resolveModelConfig(configured, probeWith([{ id: 'text-only', inputModalities: ['text'] }]))
+		expect(resolved.supportsImageInput).toBe(false)
+	})
+
+	test('a configured true wins even when the API reports no modalities', () => {
+		const configured: ModelConfig = { name: 'm', apiBase, contextWindow: 8192, supportsImageInput: true, generation: {} }
+		const resolved = resolveModelConfig(configured, probeWith([{ id: 'm' }]))
+		expect(resolved.supportsImageInput).toBe(true)
+	})
+
+	test('a configured false wins even when the API reports image support', () => {
+		const configured: ModelConfig = { name: 'm', apiBase, contextWindow: 8192, supportsImageInput: false, generation: {} }
+		const resolved = resolveModelConfig(configured, probeWith([{ id: 'm', inputModalities: ['text', 'image'] }]))
+		expect(resolved.supportsImageInput).toBe(false)
+	})
+
+	test('the resolution reports whether image support came from the API, configuration, or the default', () => {
+		const fileDeployment = {
+			model: { name: 'vision', apiBase, contextWindow: 8192, generation: {} } satisfies ModelConfig,
+			executor: { maxAgentDepth: 8, defaultToolTimeoutSeconds: 30, maxCompactionAttempts: 5 },
+			contextPolicy: { maxToolOutputChars: 50000 },
+		}
+		const fromApi = resolveDeploymentConfig(fileDeployment, probeWith([{ id: 'vision', inputModalities: ['image'] }]))
+		expect(fromApi.imageInputSource).toBe('api')
+		const fromConfiguration = resolveDeploymentConfig(
+			{ ...fileDeployment, model: { ...fileDeployment.model, supportsImageInput: false } },
+			probeWith([{ id: 'vision', inputModalities: ['image'] }]),
+		)
+		expect(fromConfiguration.imageInputSource).toBe('configuration')
+		const fromDefault = resolveDeploymentConfig(fileDeployment, probeWith([{ id: 'vision' }]))
+		expect(fromDefault.imageInputSource).toBe('default')
 	})
 })
 
@@ -236,7 +311,7 @@ describe('resolveDeploymentConfig', () => {
 			contextPolicy: { maxToolOutputChars: 50000 },
 		}
 		const resolution = resolveDeploymentConfig(fileDeployment, probeWith([{ id: 'served', contextWindow: 131072 }]))
-		expect(resolution.deployment.model).toEqual({ name: 'served', apiBase, contextWindow: 131072, generation: {} })
+		expect(resolution.deployment.model).toEqual({ name: 'served', apiBase, contextWindow: 131072, supportsImageInput: false, generation: {} })
 		expect(resolution.deployment.executor).toEqual(fileDeployment.executor)
 		expect(resolution.deployment.contextPolicy).toEqual(fileDeployment.contextPolicy)
 		expect(resolution.nameSource).toBe('api')

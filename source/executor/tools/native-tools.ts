@@ -18,10 +18,17 @@ import { createTypecheck } from './typecheck.js'
 import { createWebSearch } from './web-search.js'
 import { createWriteFile } from './write-file.js'
 import { nodePathFilesystem } from '../workspace-path.js'
+import type { ImageProcessor } from '../images/image-processor.js'
+import type { ImageStore } from '../images/image-store.js'
+import { createViewImageTool } from './view-image.js'
 
 export interface NativeToolsConfig {
 	workspaceRoot: string
 	defaultToolTimeoutSeconds: number
+	maxToolOutputChars: number
+	supportsImageInput: boolean
+	imageStore: ImageStore
+	imageProcessor: ImageProcessor
 	fetcher?: Fetcher
 	kagiApiKey?: string
 	subprocessRunner: SubprocessRunner
@@ -48,6 +55,10 @@ export function createNativeToolHandlers(config: NativeToolsConfig): Record<stri
 	const runShell = createRunShell(config.workspaceRoot, config.defaultToolTimeoutSeconds, subprocessRunner)
 	const test = createTest(config.workspaceRoot, config.defaultToolTimeoutSeconds, subprocessRunner)
 	const typecheck = createTypecheck(config.workspaceRoot, config.defaultToolTimeoutSeconds, subprocessRunner)
+	const viewImage = createViewImageTool(
+		{ workspaceRoot: config.workspaceRoot, supportsImageInput: config.supportsImageInput, maxToolOutputChars: config.maxToolOutputChars },
+		{ imageProcessor: config.imageProcessor, imageStore: config.imageStore },
+	)
 	// The tool factory has no run-scoped logger, so a failed best-effort re-ensure is reported to the console the same way startup's excludeOrchestrationFromGit reports it.
 	const ensureOrchestrationExcluded = () => {
 		const result = ensureOrchestrationGitExcluded(config.workspaceRoot, nodeGitExcludeFilesystem)
@@ -64,6 +75,7 @@ export function createNativeToolHandlers(config: NativeToolsConfig): Record<stri
 		repo_map: repoMap,
 		fetch_url: fetch,
 		web_search: webSearch,
+		view_image: viewImage,
 		run_shell: runShell,
 		test,
 		typecheck,

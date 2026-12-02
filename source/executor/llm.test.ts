@@ -10,6 +10,7 @@ const MODEL: ResolvedModelConfig = {
 	name: 'test-model',
 	apiBase: 'http://llm.test/v1',
 	contextWindow: 1000,
+	supportsImageInput: false,
 	generation: { temperature: 0.2, maxTokens: 512 },
 }
 

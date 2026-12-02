@@ -437,6 +437,14 @@ describe('validateDeploymentFileConfig throws ValidationError with a path-based 
 		const incomplete: unknown = { ...validDeployment, model: { apiBase: 'http://x', generation: {} } }
 		expect(() => validateDeploymentFileConfig(incomplete)).not.toThrow()
 	})
+	test('accepts an optional boolean model.supportsImageInput and rejects other values', () => {
+		for (const value of [true, false]) {
+			const withCapability = { ...validDeployment, model: { ...validDeployment.model, supportsImageInput: value } }
+			expect(() => validateDeploymentFileConfig(withCapability)).not.toThrow()
+		}
+		const bad = { ...validDeployment, model: { ...validDeployment.model, supportsImageInput: 'yes' } }
+		expect(() => validateDeploymentFileConfig(bad)).toThrow(/model\.supportsImageInput/)
+	})
 	test('rejects a present-but-empty model.name and non-positive model.contextWindow', () => {
 		const emptyName = { ...validDeployment, model: { ...validDeployment.model, name: '' } }
 		expect(() => validateDeploymentFileConfig(emptyName)).toThrow(/model\.name/)

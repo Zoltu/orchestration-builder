@@ -4,11 +4,11 @@ import * as path from 'node:path'
 import type { ImageReference } from '../types.js'
 import {
 	assertDimensionsWithinLimits,
+	imageDataUrlWithinLimits,
 	imageExtensionForMimeType,
 	isImageReference,
 	MAX_IMAGE_DATA_URL_CHARS,
 	MAX_IMAGE_DECODED_BYTES,
-	MAX_IMAGE_ENCODED_BYTES,
 } from './image-reference.js'
 
 const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/
@@ -49,7 +49,7 @@ export function parseDataUrl(dataUrl: string): ParsedDataUrl {
 
 export function parseImageDataUrl(dataUrl: string): ParsedImageDataUrl {
 	const parsed = parseDataUrl(dataUrl)
-	if (parsed.base64.length > MAX_IMAGE_ENCODED_BYTES) throw new Error('image payload exceeds the encoded size limit')
+	if (!imageDataUrlWithinLimits(dataUrl)) throw new Error('image payload exceeds the size limits')
 	const bytes = Buffer.from(parsed.base64, 'base64')
 	if (bytes.length > MAX_IMAGE_DECODED_BYTES) throw new Error('image payload exceeds the decoded size limit')
 	return { mimeType: parsed.mimeType, bytes }

@@ -209,12 +209,21 @@ export type { DeploymentConfig, DeploymentFileConfig, LoggingConfig, ModelConfig
 export {
 	createImageStore,
 	imageStoreDirectoryForRunsBase,
+	createBunImageProcessor,
 	estimateImageTokens,
 	imageCharEquivalent,
+	imageTokenBudget,
+	maxEdgeForTokenBudget,
 	uniqueImageReferences,
 	isImageReference,
 	MAX_IMAGES_PER_MESSAGE,
 	MAX_IMAGES_PER_REQUEST,
+	MAX_IMAGE_INPUT_BYTES,
+	MAX_IMAGE_DECODE_PIXELS,
+	MAX_IMAGE_EDGE,
+	type ImageProcessor,
+	type ImageProcessPolicy,
+	type ProcessedImageResult,
 	type ImageStore,
 } from './images/index.js'
 export type { CapturedImage, ImageAttachment, ImageDetail, ImageReference, LoggedImageReference } from './types.js'

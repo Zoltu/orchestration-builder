@@ -15,8 +15,24 @@ export {
 	dimensionsWithinLimits,
 	assertDimensionsWithinLimits,
 	isImageReference,
+	measureImageDataUrl,
+	imageDataUrlWithinLimits,
+	type ImageDataUrlSize,
 } from './image-reference.js'
-export { estimateImageTokens, imageCharEquivalent } from './image-estimate.js'
+export { estimateImageTokens, imageCharEquivalent, IMAGE_TOKEN_PATCH_SIZE, CHARS_PER_IMAGE_TOKEN } from './image-estimate.js'
+export { imageTokenBudget, maxEdgeForTokenBudget, MAX_IMAGE_INPUT_BYTES, MAX_IMAGE_DECODE_PIXELS, MAX_IMAGE_EDGE } from './image-policy.js'
+export {
+	createBunImageProcessor,
+	encodedImageSizeFailure,
+	IMAGE_RUNTIME_UNAVAILABLE_MESSAGE,
+	type ImageProcessor,
+	type ImageProcessPolicy,
+	type ImageProcessFailureKind,
+	type AcceptedImageFormat,
+	type ProcessedImageSuccess,
+	type ProcessedImageFailure,
+	type ProcessedImageResult,
+} from './image-processor.js'
 export { uniqueImageReferences, type ImageReferenceCarrier } from './image-references.js'
 export {
 	createImageStore,

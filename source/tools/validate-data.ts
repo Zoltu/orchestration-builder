@@ -83,7 +83,7 @@ const expectedRoles = [
 
 const expectedToolNames = new Set([
 	'agent', 'continue_agent', 'finish', 'context_info', 'edit_context', 'ask_human',
-	'list_directory', 'glob_files', 'read_file', 'read_file_partial', 'search_text', 'write_file', 'read_plan', 'write_plan', 'read_style_guide', 'write_style_guide', 'fetch_url', 'typecheck', 'test',
+	'list_directory', 'glob_files', 'read_file', 'read_file_partial', 'view_image', 'search_text', 'write_file', 'read_plan', 'write_plan', 'read_style_guide', 'write_style_guide', 'fetch_url', 'typecheck', 'test',
 	'run_shell', 'repo_map', 'web_search',
 	'git_status', 'git_log', 'git_diff', 'git_init', 'git_commit', 'git_branch',
 	'git_set_base', 'git_changes_since_base', 'git_uncommitted_changes',
@@ -91,7 +91,7 @@ const expectedToolNames = new Set([
 	'trigger_interrupt', 'list_role_messages', 'read_message_window', 'search_role_blocks', 'recent_role_tool_calls',
 ])
 
-const nativeToolNames = new Set(['list_directory', 'glob_files', 'read_file', 'read_file_partial', 'search_text', 'write_file', 'read_plan', 'write_plan', 'read_style_guide', 'write_style_guide', 'read_run_log', 'search_run_log', 'fetch_url', 'typecheck', 'test', 'run_shell', 'repo_map', 'web_search', 'git_status', 'git_log', 'git_diff', 'git_init', 'git_commit', 'git_branch', 'git_set_base', 'git_changes_since_base', 'git_uncommitted_changes'])
+const nativeToolNames = new Set(['list_directory', 'glob_files', 'read_file', 'read_file_partial', 'view_image', 'search_text', 'write_file', 'read_plan', 'write_plan', 'read_style_guide', 'write_style_guide', 'read_run_log', 'search_run_log', 'fetch_url', 'typecheck', 'test', 'run_shell', 'repo_map', 'web_search', 'git_status', 'git_log', 'git_diff', 'git_init', 'git_commit', 'git_branch', 'git_set_base', 'git_changes_since_base', 'git_uncommitted_changes'])
 
 const builtInToolNames = new Set(['agent', 'continue_agent', 'finish', 'context_info', 'edit_context', 'ask_human', 'trigger_interrupt', 'list_role_messages', 'read_message_window', 'search_role_blocks', 'recent_role_tool_calls'])
 
@@ -108,6 +108,7 @@ const expectedSignatures: ExpectedSignature[] = [
 	{ file: 'glob_files.json', required: ['pattern'], properties: ['pattern', 'exclude'] },
 	{ file: 'read_file.json', required: ['path'], properties: ['path'] },
 	{ file: 'read_file_partial.json', required: ['path', 'offset', 'limit'], properties: ['path', 'offset', 'limit'] },
+	{ file: 'view_image.json', required: ['path'], properties: ['path'], propertyTypes: { path: 'string' } },
 	{ file: 'search_text.json', required: ['pattern'], properties: ['pattern', 'paths', 'include', 'exclude'] },
 	{ file: 'write_file.json', required: ['path', 'content'], properties: ['path', 'content'] },
 	{ file: 'read_plan.json', required: [], properties: ['runId'] },
@@ -438,6 +439,10 @@ function checkGuild(loaded: LoadedGuildFiles): void {
 		check(prompt.includes('observation'), `guild: reviewer "${role}" prompt lacks the observation contract`)
 		check(!prompt.includes('blocking') && !prompt.includes('suggestion') && !prompt.includes('severity'), `guild: reviewer "${role}" prompt must not carry severity tags`)
 	}
+	// view_image follows read_file: a role that can read arbitrary workspace files can also view images, and no read-restricted role gains an image-read path.
+	for (const [roleName, role] of Object.entries(config.roles)) {
+		check(role.tools.includes('view_image') === role.tools.includes('read_file'), `guild: role "${roleName}" must hold "view_image" exactly when it holds "read_file"`)
+	}
 
 	const detector = config.roles['loop_detector']
 	if (detector === undefined) {
@@ -464,7 +469,7 @@ function checkGuild(loaded: LoadedGuildFiles): void {
 		failures.push('guild: missing role "researcher"')
 	} else {
 		// The researcher is a read-only leaf: it digests broad exploration into compact briefs and cannot delegate, mutate, or run checkers.
-		checkSameSet('guild: researcher tools', new Set(researcher.tools), new Set(['list_directory', 'glob_files', 'read_file', 'read_file_partial', 'search_text', 'repo_map', 'web_search', 'fetch_url', 'finish']))
+		checkSameSet('guild: researcher tools', new Set(researcher.tools), new Set(['list_directory', 'glob_files', 'read_file', 'read_file_partial', 'view_image', 'search_text', 'repo_map', 'web_search', 'fetch_url', 'finish']))
 		const prompt = (loaded.prompts['researcher'] ?? '').toLowerCase()
 		check(prompt.includes('brief'), 'guild: researcher prompt lacks the compact-brief contract')
 		check(prompt.includes('cite'), 'guild: researcher prompt lacks the cite-your-sources guidance')
@@ -474,7 +479,7 @@ function checkGuild(loaded: LoadedGuildFiles): void {
 		failures.push('guild: missing role "style_guide_author"')
 	} else {
 		// The guide author is a read-only leaf: it inspects the workspace and writes only the run style guide, so it must hold none of the workspace-mutating tools.
-		checkSameSet('guild: style_guide_author tools', new Set(styleGuideAuthor.tools), new Set(['list_directory', 'glob_files', 'read_file', 'read_file_partial', 'read_plan', 'read_style_guide', 'search_text', 'repo_map', 'write_style_guide', 'ask_human', 'finish']))
+		checkSameSet('guild: style_guide_author tools', new Set(styleGuideAuthor.tools), new Set(['list_directory', 'glob_files', 'read_file', 'read_file_partial', 'view_image', 'read_plan', 'read_style_guide', 'search_text', 'repo_map', 'write_style_guide', 'ask_human', 'finish']))
 		for (const mutatingTool of ['write_file', 'run_shell', 'typecheck', 'test']) {
 			check(!styleGuideAuthor.tools.includes(mutatingTool), `guild: style_guide_author must not hold workspace-mutating tool "${mutatingTool}"`)
 		}
@@ -484,21 +489,21 @@ function checkGuild(loaded: LoadedGuildFiles): void {
 		failures.push('guild: missing role "analyst"')
 	} else {
 		// The analyst investigates the workspace read-only, writes its findings, and finishes — it cannot delegate or run checkers.
-		checkSameSet('guild: analyst tools', new Set(analyst.tools), new Set(['list_directory', 'glob_files', 'read_file', 'read_file_partial', 'search_text', 'repo_map', 'read_plan', 'write_file', 'finish']))
+		checkSameSet('guild: analyst tools', new Set(analyst.tools), new Set(['list_directory', 'glob_files', 'read_file', 'read_file_partial', 'view_image', 'search_text', 'repo_map', 'read_plan', 'write_file', 'finish']))
 	}
 	const technicalWriter = config.roles['technical_writer']
 	if (technicalWriter === undefined) {
 		failures.push('guild: missing role "technical_writer"')
 	} else {
 		// The technical writer drafts deliverables against the run style guide and writes them — it cannot delegate or run checkers.
-		checkSameSet('guild: technical_writer tools', new Set(technicalWriter.tools), new Set(['list_directory', 'glob_files', 'read_file', 'read_file_partial', 'search_text', 'repo_map', 'read_plan', 'read_style_guide', 'write_file', 'finish']))
+		checkSameSet('guild: technical_writer tools', new Set(technicalWriter.tools), new Set(['list_directory', 'glob_files', 'read_file', 'read_file_partial', 'view_image', 'search_text', 'repo_map', 'read_plan', 'read_style_guide', 'write_file', 'finish']))
 	}
 	const verifier = config.roles['verifier']
 	if (verifier === undefined) {
 		failures.push('guild: missing role "verifier"')
 	} else {
 		// The verifier is a read-only leaf: it checks deliverables against their evidence and cannot delegate, write, or run checkers.
-		checkSameSet('guild: verifier tools', new Set(verifier.tools), new Set(['list_directory', 'glob_files', 'read_file', 'read_file_partial', 'search_text', 'repo_map', 'read_plan', 'web_search', 'fetch_url', 'finish']))
+		checkSameSet('guild: verifier tools', new Set(verifier.tools), new Set(['list_directory', 'glob_files', 'read_file', 'read_file_partial', 'view_image', 'search_text', 'repo_map', 'read_plan', 'web_search', 'fetch_url', 'finish']))
 	}
 	// The base and change-set tools are split by role — only the orchestrator moves the run's base, the three review roles read the change set since it, and the summarizer reads the uncommitted change set — so a role silently gaining or losing one of them fails the gate.
 	const orchestratorRole = config.roles['orchestrator']
@@ -507,6 +512,7 @@ function checkGuild(loaded: LoadedGuildFiles): void {
 	} else {
 		check(orchestratorRole.tools.includes('git_set_base'), 'guild: orchestrator must hold "git_set_base"')
 		check(!orchestratorRole.tools.includes('git_changes_since_base') && !orchestratorRole.tools.includes('git_uncommitted_changes'), 'guild: orchestrator must not hold the read-only change-set tools')
+		check(!orchestratorRole.tools.includes('read_file') && !orchestratorRole.tools.includes('view_image'), 'guild: orchestrator must not hold "read_file" or "view_image"')
 	}
 	for (const role of ['architecture_reviewer', 'style_reviewer', 'security_reviewer']) {
 		const reviewer = config.roles[role]
@@ -517,7 +523,7 @@ function checkGuild(loaded: LoadedGuildFiles): void {
 	if (changeSummarizer === undefined) {
 		failures.push('guild: missing role "change_summarizer"')
 	} else {
-		checkSameSet('guild: change_summarizer tools', new Set(changeSummarizer.tools), new Set(['git_uncommitted_changes', 'read_file', 'read_file_partial', 'search_text', 'repo_map', 'finish']))
+		checkSameSet('guild: change_summarizer tools', new Set(changeSummarizer.tools), new Set(['git_uncommitted_changes', 'read_file', 'read_file_partial', 'view_image', 'search_text', 'repo_map', 'finish']))
 		for (const writeTool of ['write_file', 'run_shell', 'typecheck', 'test', 'git_set_base', 'git_commit', 'git_init', 'git_branch']) {
 			check(!changeSummarizer.tools.includes(writeTool), `guild: change_summarizer must not hold write-capable tool "${writeTool}"`)
 		}
@@ -624,7 +630,22 @@ function checkManifests(): void {
 		runId: 'run-19700101-000000',
 		logPath: path.join(manifestDir, LOG_FILE_NAME),
 		maxToolOutputChars: GATE_MAX_TOOL_OUTPUT_CHARS,
-	}, { subprocessRunner: createBunSubprocessRunner() })
+		supportsImageInput: false,
+	}, {
+		subprocessRunner: createBunSubprocessRunner(),
+		// The gate compares handler names and never dispatches view_image, so these in-memory leaves only need the right shapes.
+		imageStore: {
+			put: () => ({ sha256: '0'.repeat(64), mimeType: 'image/png', width: 1, height: 1 }),
+			read: () => 'data:image/png;base64,AAAA',
+			has: () => true,
+			verify: () => undefined,
+			validate: () => undefined,
+		},
+		imageProcessor: {
+			runtimeAvailable: () => true,
+			processImage: async () => ({ kind: 'unsupported_runtime', message: 'not available in the data gate' }),
+		},
+	})
 	// Shape-only fixture: the handlers are compared by name and never invoked, so the role and scope only have to type-check.
 	const fixtureScope: RunToolScope = {
 		spawnAgent: async () => ({ kind: 'card', card: { status: 'success', summary: '' } }),

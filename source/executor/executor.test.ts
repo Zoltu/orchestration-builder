@@ -117,6 +117,7 @@ const baseModel: ResolvedModelConfig = {
 	name: 'm',
 	apiBase: 'http://x',
 	contextWindow: 32768,
+	supportsImageInput: false,
 	generation: {},
 }
 

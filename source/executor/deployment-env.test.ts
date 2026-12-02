@@ -30,6 +30,7 @@ const FULL_OVERRIDE_ENVIRONMENT: Record<string, string> = {
 	ORCHESTRATOR_MODEL: 'override-model',
 	ORCHESTRATOR_API_BASE: 'http://override:8080/v1',
 	ORCHESTRATOR_MODEL_CONTEXT_WINDOW: '131072',
+	ORCHESTRATOR_SUPPORTS_IMAGE_INPUT: 'true',
 	ORCHESTRATOR_TEMPERATURE: '0.7',
 	ORCHESTRATOR_MAX_TOKENS: '8192',
 	ORCHESTRATOR_MAX_AGENT_DEPTH: '16',
@@ -54,6 +55,7 @@ describe('resolveDeploymentOverride', () => {
 				name: 'override-model',
 				apiBase: 'http://override:8080/v1',
 				contextWindow: 131072,
+				supportsImageInput: true,
 				generation: { temperature: 0.7, maxTokens: 8192 },
 			},
 			executor: {
@@ -137,6 +139,14 @@ describe('resolveDeploymentOverride', () => {
 		}
 		expect(() => resolveDeploymentOverride({ ORCHESTRATOR_INVOLVEMENT: 'hands-off' })).toThrow('ORCHESTRATOR_INVOLVEMENT')
 	})
+
+	test('parses the image-input override strictly as true or false, naming the variable', () => {
+		expect(resolveDeploymentOverride({ ORCHESTRATOR_SUPPORTS_IMAGE_INPUT: 'true' }).model?.supportsImageInput).toBe(true)
+		expect(resolveDeploymentOverride({ ORCHESTRATOR_SUPPORTS_IMAGE_INPUT: 'false' }).model?.supportsImageInput).toBe(false)
+		for (const value of ['TRUE', 'False', 'yes', '1', '0', 'on', ' true ']) {
+			expect(() => resolveDeploymentOverride({ ORCHESTRATOR_SUPPORTS_IMAGE_INPUT: value })).toThrow('ORCHESTRATOR_SUPPORTS_IMAGE_INPUT')
+		}
+	})
 })
 
 describe('applyDeploymentOverride', () => {
@@ -154,6 +164,7 @@ describe('applyDeploymentOverride', () => {
 				name: 'override-model',
 				apiBase: 'http://override:8080/v1',
 				contextWindow: 131072,
+				supportsImageInput: true,
 				generation: { temperature: 0.7, maxTokens: 8192 },
 			},
 			executor: {
@@ -181,6 +192,23 @@ describe('applyDeploymentOverride', () => {
 		const merged = applyDeploymentOverride(base, resolveDeploymentOverride({ ORCHESTRATOR_MAX_TOKENS: '8192' }))
 		expect(merged.model.generation.maxTokens).toBe(8192)
 		expect(merged.model.generation.temperature).toBe(0.2)
+	})
+
+	test('the image-input override replaces the base capability and is absent when unset', () => {
+		const base = makeBase()
+		const overridden = applyDeploymentOverride(base, resolveDeploymentOverride({ ORCHESTRATOR_SUPPORTS_IMAGE_INPUT: 'true' }))
+		expect(overridden.model.supportsImageInput).toBe(true)
+		const unchanged = applyDeploymentOverride(base, resolveDeploymentOverride({}))
+		expect(unchanged.model.supportsImageInput).toBeUndefined()
+		validateDeploymentFileConfig(unchanged)
+	})
+
+	test('ORCHESTRATOR_SUPPORTS_IMAGE_INPUT=false overrides a base true', () => {
+		const base = makeBase()
+		base.model.supportsImageInput = true
+		const merged = applyDeploymentOverride(base, resolveDeploymentOverride({ ORCHESTRATOR_SUPPORTS_IMAGE_INPUT: 'false' }))
+		expect(merged.model.supportsImageInput).toBe(false)
+		validateDeploymentFileConfig(merged)
 	})
 
 	test('overrides merge nested interrupt trigger fields per field', () => {

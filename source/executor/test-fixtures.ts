@@ -10,7 +10,7 @@ import type { ReadPriorRootSnapshot, RootSnapshot, RootSnapshotStore } from './r
 import type { SubprocessRunner } from './subprocess.js'
 import type { GuildConfig, LlmCallResult, SuspensionCategory, ToolManifest, ToolResult } from './types.js'
 import type { RoleState } from './state.js'
-import type { ImageStore } from './images/index.js'
+import type { ImageProcessor, ImageStore } from './images/index.js'
 import type { ImageReference } from './types.js'
 import { isImageReference } from './images/image-reference.js'
 import { createToolPlatform, type RunToolScope, type ToolPlatform } from './tools/index.js'
@@ -169,6 +169,9 @@ export interface FixtureToolPlatformInput {
 	workspaceRoot?: string
 	subprocessRunner?: SubprocessRunner
 	maxToolOutputChars?: number
+	supportsImageInput?: boolean
+	imageStore?: ImageStore
+	imageProcessor?: ImageProcessor
 }
 
 const FIXTURE_MAX_TOOL_OUTPUT_CHARS = 50_000
@@ -177,6 +180,35 @@ const FIXTURE_MAX_TOOL_OUTPUT_CHARS = 50_000
 function createUnconfiguredSubprocessRunner(): SubprocessRunner {
 	return async () => {
 		throw new Error('subprocess not configured for this fixture tool platform; inject a scripted runner')
+	}
+}
+
+function createFixtureImageStore(): ImageStore {
+	const reference: ImageReference = { sha256: '0'.repeat(64), mimeType: 'image/png', width: 1, height: 1 }
+	return {
+		put: () => reference,
+		read: () => 'data:image/png;base64,AAAA',
+		has: () => true,
+		verify: () => undefined,
+		validate: () => undefined,
+	}
+}
+
+function createFixtureImageProcessor(): ImageProcessor {
+	return {
+		runtimeAvailable: () => true,
+		processImage: async (_bytes, policy) => ({
+			kind: 'success',
+			dataUrl: 'data:image/png;base64,AAAA',
+			mimeType: 'image/png',
+			width: 1,
+			height: 1,
+			originalWidth: 1,
+			originalHeight: 1,
+			originalFormat: 'png',
+			resized: false,
+			detail: policy.detail,
+		}),
 	}
 }
 
@@ -190,7 +222,12 @@ export function createFixtureToolPlatform(input: FixtureToolPlatformInput = {}):
 		runId,
 		logPath: `${runsBaseDir}/${runId}/log.jsonl`,
 		maxToolOutputChars: input.maxToolOutputChars ?? FIXTURE_MAX_TOOL_OUTPUT_CHARS,
-	}, { subprocessRunner: input.subprocessRunner ?? createUnconfiguredSubprocessRunner() })
+		supportsImageInput: input.supportsImageInput ?? false,
+	}, {
+		subprocessRunner: input.subprocessRunner ?? createUnconfiguredSubprocessRunner(),
+		imageStore: input.imageStore ?? createFixtureImageStore(),
+		imageProcessor: input.imageProcessor ?? createFixtureImageProcessor(),
+	})
 }
 
 export function createEmptyRoleState(overrides: Partial<RoleState> = {}): RoleState {

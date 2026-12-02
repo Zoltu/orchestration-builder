@@ -67,7 +67,7 @@ const sampleGuildConfig: GuildConfig = {
 }
 
 const sampleDeployment: DeploymentConfig = {
-	model: { name: 'qwen3.6:35b', apiBase: 'http://llama-server:8080/v1', contextWindow: 262144, generation: {} },
+	model: { name: 'qwen3.6:35b', apiBase: 'http://llama-server:8080/v1', contextWindow: 262144, supportsImageInput: false, generation: {} },
 	executor: { maxAgentDepth: 8, defaultToolTimeoutSeconds: 30, maxCompactionAttempts: 5 },
 	contextPolicy: { maxToolOutputChars: 8000 },
 }

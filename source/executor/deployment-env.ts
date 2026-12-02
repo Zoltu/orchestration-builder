@@ -12,6 +12,7 @@ export interface ModelOverride {
 	name?: string
 	apiBase?: string
 	contextWindow?: number
+	supportsImageInput?: boolean
 	generation?: GenerationOverride
 }
 
@@ -47,6 +48,7 @@ export interface DeploymentOverride {
 export const MODEL_ENV_VAR = 'ORCHESTRATOR_MODEL'
 const API_BASE_ENV_VAR = 'ORCHESTRATOR_API_BASE'
 export const MODEL_CONTEXT_WINDOW_ENV_VAR = 'ORCHESTRATOR_MODEL_CONTEXT_WINDOW'
+export const SUPPORTS_IMAGE_INPUT_ENV_VAR = 'ORCHESTRATOR_SUPPORTS_IMAGE_INPUT'
 const TEMPERATURE_ENV_VAR = 'ORCHESTRATOR_TEMPERATURE'
 const MAX_TOKENS_ENV_VAR = 'ORCHESTRATOR_MAX_TOKENS'
 const MAX_AGENT_DEPTH_ENV_VAR = 'ORCHESTRATOR_MAX_AGENT_DEPTH'
@@ -83,6 +85,14 @@ function readPositiveInteger(name: string, value: string | undefined): number | 
 	return parsed
 }
 
+// Only the exact lowercase literals are accepted: a tolerant Boolean()-style parse would silently turn a typo like "yes" or "TRUE" into a capability decision.
+function readBoolean(name: string, value: string | undefined): boolean | undefined {
+	if (value === undefined || value === '') return undefined
+	if (value === 'true') return true
+	if (value === 'false') return false
+	throw new ConfigurationError(`${name} must be "true" or "false" (got "${value}")`)
+}
+
 function readFiniteNumber(name: string, value: string | undefined): number | undefined {
 	if (value === undefined || value === '') return undefined
 	// Number() coerces a whitespace-only string to 0, which would silently turn a mistyped value into a valid number.
@@ -115,6 +125,7 @@ export function resolveDeploymentOverride(environment: Record<string, string | u
 		name: readString(environment[MODEL_ENV_VAR]),
 		apiBase: readString(environment[API_BASE_ENV_VAR]),
 		contextWindow: readPositiveInteger(MODEL_CONTEXT_WINDOW_ENV_VAR, environment[MODEL_CONTEXT_WINDOW_ENV_VAR]),
+		supportsImageInput: readBoolean(SUPPORTS_IMAGE_INPUT_ENV_VAR, environment[SUPPORTS_IMAGE_INPUT_ENV_VAR]),
 		generation: hasDefinedField(generation) ? generation : undefined,
 	}
 	if (hasDefinedField(model)) override.model = model
@@ -173,6 +184,7 @@ export function applyDeploymentOverride(base: DeploymentFileConfig, override: De
 		name: override.model?.name ?? base.model.name,
 		apiBase: override.model?.apiBase ?? base.model.apiBase,
 		contextWindow: override.model?.contextWindow ?? base.model.contextWindow,
+		supportsImageInput: override.model?.supportsImageInput ?? base.model.supportsImageInput,
 		generation: {
 			temperature: override.model?.generation?.temperature ?? base.model.generation.temperature,
 			maxTokens: override.model?.generation?.maxTokens ?? base.model.generation.maxTokens,

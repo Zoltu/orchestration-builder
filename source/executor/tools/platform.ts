@@ -10,6 +10,8 @@ import { createStyleGuideToolHandlers } from './style-guide.js'
 import { createToolDispatch, dispatchToolCall, validateToolCall, type AnyToolHandler } from './tool-dispatch.js'
 import type { Fetcher } from './fetch-url.js'
 import type { SubprocessRunner } from '../subprocess.js'
+import type { ImageProcessor } from '../images/image-processor.js'
+import type { ImageStore } from '../images/image-store.js'
 
 export interface ToolPlatformConfig {
 	workspaceRoot: string
@@ -19,11 +21,15 @@ export interface ToolPlatformConfig {
 	logPath: string
 	// Must match the engine's maxToolOutputChars so a write accepted within the delivery budget reads back whole.
 	maxToolOutputChars: number
+	// Gates only view_image's runtime result; the tool stays registered so the Guild surface is static.
+	supportsImageInput: boolean
 	kagiApiKey?: string
 }
 
 export interface ToolPlatformDependencies {
 	subprocessRunner: SubprocessRunner
+	imageStore: ImageStore
+	imageProcessor: ImageProcessor
 	fetcher?: Fetcher
 }
 
@@ -43,6 +49,10 @@ export function createToolPlatform(config: ToolPlatformConfig, dependencies: Too
 		const nativeHandlers = createNativeToolHandlers({
 			workspaceRoot: config.workspaceRoot,
 			defaultToolTimeoutSeconds: config.defaultToolTimeoutSeconds,
+			maxToolOutputChars: config.maxToolOutputChars,
+			supportsImageInput: config.supportsImageInput,
+			imageStore: dependencies.imageStore,
+			imageProcessor: dependencies.imageProcessor,
 			fetcher: dependencies.fetcher,
 			kagiApiKey: config.kagiApiKey,
 			subprocessRunner: dependencies.subprocessRunner,

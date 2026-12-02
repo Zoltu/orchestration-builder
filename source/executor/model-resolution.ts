@@ -7,6 +7,8 @@ import { isObject } from './validation.js'
 export interface ModelApiInfo {
 	id: string
 	contextWindow?: number
+	// The model's advertised input modalities. PPQ and llama.cpp report them under architecture.input_modalities; entries with neither shape leave this absent.
+	inputModalities?: string[]
 }
 
 // What the startup probe observed, handed to the resolver: models is the parsed listing on a successful probe (possibly empty) and undefined when the probe failed or was not attempted; failureReason explains a failed probe so an error can distinguish "unreachable" from "answered without the field".
@@ -17,7 +19,7 @@ export interface ModelApiProbe {
 }
 
 // Where a completed model field's value came from, for the startup log: the API's own report or the operator's configuration.
-export type ModelValueSource = 'api' | 'configuration'
+export type ModelValueSource = 'api' | 'configuration' | 'default'
 
 // The two interchangeable context-window sources: rich catalog entries report it top-level as context_length, llama.cpp nests it as meta.n_ctx. When an entry somehow carries both, context_length wins — they report the same number, so the choice only needs to be deterministic.
 function apiContextWindowOf(entry: Record<string, unknown>): number | undefined {
@@ -28,6 +30,21 @@ function apiContextWindowOf(entry: Record<string, unknown>): number | undefined 
 	const nCtx = meta['n_ctx']
 	if (typeof nCtx === 'number' && Number.isFinite(nCtx) && nCtx > 0) return nCtx
 	return undefined
+}
+
+function stringValuesOf(value: unknown): string[] | undefined {
+	if (!Array.isArray(value)) return undefined
+	return value.filter((item): item is string => typeof item === 'string')
+}
+
+// A catalog's modality list is metadata, not configuration: malformed entries contribute no modalities rather than failing the whole listing. architecture.input_modalities (PPQ, llama.cpp) wins over a top-level input_modalities when both are present.
+function apiInputModalitiesOf(entry: Record<string, unknown>): string[] | undefined {
+	const architecture = entry['architecture']
+	if (isObject(architecture)) {
+		const nested = stringValuesOf(architecture['input_modalities'])
+		if (nested !== undefined) return nested
+	}
+	return stringValuesOf(entry['input_modalities'])
 }
 
 // Tolerant parse of a GET /models body: entries without a usable id are skipped and a body without a data array yields no entries rather than an error, because any of these means "the API reported nothing usable" — a fallback-to-configuration situation, not a crash.
@@ -43,6 +60,8 @@ export function parseModelInfo(body: unknown): ModelApiInfo[] {
 		const model: ModelApiInfo = { id }
 		const contextWindow = apiContextWindowOf(entry)
 		if (contextWindow !== undefined) model.contextWindow = contextWindow
+		const inputModalities = apiInputModalitiesOf(entry)
+		if (inputModalities !== undefined) model.inputModalities = inputModalities
 		models.push(model)
 	}
 	return models
@@ -88,10 +107,19 @@ function resolveContextWindow(configuredContextWindow: number | undefined, probe
 	throw new ConfigurationError(`${MISSING_CONTEXT_WINDOW}; ${apiOutcomeClause(probe)}`)
 }
 
+function resolveImageInput(fileModel: ModelConfig, probe: ModelApiProbe, configuredName: string | undefined): { supportsImageInput: boolean; source: ModelValueSource } {
+	// A configured capability is an explicit operator decision, so it wins over discovery in both directions — including configuring false for a model whose catalog metadata is wrong.
+	if (fileModel.supportsImageInput !== undefined) return { supportsImageInput: fileModel.supportsImageInput, source: 'configuration' }
+	const modalities = matchApiModel(probe, configuredName)?.inputModalities
+	if (modalities !== undefined) return { supportsImageInput: modalities.includes('image'), source: 'api' }
+	return { supportsImageInput: false, source: 'default' }
+}
+
 interface ModelResolutionDetails {
 	model: ResolvedModelConfig
 	nameSource: ModelValueSource
 	contextWindowSource: ModelValueSource
+	imageInputSource: ModelValueSource
 	apiContextWindow: number | undefined
 }
 
@@ -118,11 +146,13 @@ function resolveModelDetails(fileModel: ModelConfig, probe: ModelApiProbe): Mode
 	const configuredContextWindow = configuredContextWindowOf(fileModel)
 	const name = resolveName(configuredName, probe)
 	const context = resolveContextWindow(configuredContextWindow, probe, configuredName)
+	const imageInput = resolveImageInput(fileModel, probe, configuredName)
 	assertMaxTokensBelowContextWindow(fileModel.generation, context.contextWindow)
 	return {
-		model: { name: name.name, apiBase: fileModel.apiBase, contextWindow: context.contextWindow, generation: fileModel.generation },
+		model: { name: name.name, apiBase: fileModel.apiBase, contextWindow: context.contextWindow, supportsImageInput: imageInput.supportsImageInput, generation: fileModel.generation },
 		nameSource: name.source,
 		contextWindowSource: context.source,
+		imageInputSource: imageInput.source,
 		apiContextWindow: context.apiContextWindow,
 	}
 }
@@ -137,6 +167,7 @@ export interface DeploymentResolution {
 	deployment: DeploymentConfig
 	nameSource: ModelValueSource
 	contextWindowSource: ModelValueSource
+	imageInputSource: ModelValueSource
 	apiContextWindow: number | undefined
 }
 
@@ -147,6 +178,7 @@ export function resolveDeploymentConfig(fileDeployment: DeploymentFileConfig, pr
 		deployment: { model: details.model, executor: fileDeployment.executor, contextPolicy: fileDeployment.contextPolicy },
 		nameSource: details.nameSource,
 		contextWindowSource: details.contextWindowSource,
+		imageInputSource: details.imageInputSource,
 		apiContextWindow: details.apiContextWindow,
 	}
 }

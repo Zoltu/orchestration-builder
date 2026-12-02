@@ -299,7 +299,7 @@ function validateGenerationConfig(value: unknown, path: string): asserts value i
 	ensure(isOptionalNumber, value.maxTokens, `${path}.maxTokens`, 'expected a number or undefined')
 }
 
-const modelKeys: readonly string[] = ['name', 'apiBase', 'contextWindow', 'generation']
+const modelKeys: readonly string[] = ['name', 'apiBase', 'contextWindow', 'supportsImageInput', 'generation']
 
 function validateModelConfig(value: unknown, path: string): asserts value is ModelConfig {
 	if (!isObject(value)) throw new ValidationError(path, 'expected an object')
@@ -309,6 +309,7 @@ function validateModelConfig(value: unknown, path: string): asserts value is Mod
 	if (value.name !== undefined && (typeof value.name !== 'string' || value.name === '')) throw new ValidationError(`${path}.name`, 'expected a non-empty string')
 	ensure(isString, value.apiBase, `${path}.apiBase`, 'expected a string')
 	if (value.contextWindow !== undefined && (!isNumber(value.contextWindow) || value.contextWindow <= 0)) throw new ValidationError(`${path}.contextWindow`, 'expected a positive number')
+	ensure(isOptionalBoolean, value.supportsImageInput, `${path}.supportsImageInput`, 'expected a boolean or undefined')
 	validateGenerationConfig(value.generation, `${path}.generation`)
 }
 

@@ -1,0 +1,36 @@
+{
+	"name": "view_image",
+	"description": "Read a raster image (PNG, JPEG, WebP, or GIF) from a workspace-relative path and attach it to the conversation so a vision-capable model can see it. The image is downscaled and re-encoded to fit the model's image budget. Only workspace files are supported; URLs are not. Returns an unavailable result when the model does not support image input.",
+	"humanLabel": {
+		"detailed": ["View Image"],
+		"friendly": ["View Image"],
+		"whimsical": ["Picture Window", "Vision Lens"]
+	},
+	"humanDescription": {
+		"detailed": ["Reads a raster image from the workspace and attaches it to the conversation."],
+		"friendly": ["Look at an image in the workspace."],
+		"whimsical": ["Show the model the picture.", "Bring the image into view."]
+	},
+	"humanCallLabel": {
+		"detailed": ["role {sourceRole} is invoking tool {destinationRole} (stack {stack})"],
+		"friendly": ["{source} is viewing an image"],
+		"whimsical": ["{source} is holding a picture up to the light", "{source} is squinting at a snapshot", "{source} is pulling a photo out of the drawer"]
+	},
+	"humanWorkingLabel": {
+		"detailed": ["tool {participantRole} is reading and preparing an image"],
+		"friendly": ["Viewing an image"],
+		"whimsical": ["Studying the picture", "Focusing the lens", "Framing the shot", "Examining the image"]
+	},
+	"parameters": {
+		"type": "object",
+		"required": [
+			"path"
+		],
+		"properties": {
+			"path": {
+				"type": "string",
+				"description": "Workspace-relative path of the image to view."
+			}
+		}
+	}
+}

@@ -5,8 +5,9 @@ export const IMAGE_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image
 
 export type KnownImageMimeType = (typeof IMAGE_MIME_TYPES)[number]
 
-export const MAX_IMAGE_DIMENSION = 100_000
-export const MAX_IMAGE_PIXELS = 64_000_000
+// The same edge the view_image processor produces, so a persisted reference can never describe an image larger than the tool would output.
+export const MAX_IMAGE_DIMENSION = 4096
+export const MAX_IMAGE_PIXELS = MAX_IMAGE_DIMENSION * MAX_IMAGE_DIMENSION
 // The OpenAI Responses image_url cap, including the data: prefix.
 export const MAX_IMAGE_DATA_URL_CHARS = 20_971_520
 // Conservative so the complete data URL always fits MAX_IMAGE_DATA_URL_CHARS.
@@ -15,6 +16,27 @@ export const MAX_IMAGE_ENCODED_BYTES = Math.ceil(MAX_IMAGE_DECODED_BYTES / 3) * 
 // Per-message and per-request volume bounds. Aggregate encoded bytes are not counted in context estimates yet.
 export const MAX_IMAGES_PER_MESSAGE = 20
 export const MAX_IMAGES_PER_REQUEST = 100
+
+// One size measurement shared by the processor's output check and the store's input check, so the processor can never emit a data URL the store refuses.
+export interface ImageDataUrlSize {
+	length: number
+	base64Length: number
+	decodedBytes: number
+}
+
+export function measureImageDataUrl(dataUrl: string): ImageDataUrlSize | undefined {
+	const commaIndex = dataUrl.indexOf(',')
+	if (commaIndex === -1) return undefined
+	const base64 = dataUrl.slice(commaIndex + 1)
+	const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0
+	return { length: dataUrl.length, base64Length: base64.length, decodedBytes: Math.floor((base64.length * 3) / 4) - padding }
+}
+
+export function imageDataUrlWithinLimits(dataUrl: string): boolean {
+	const size = measureImageDataUrl(dataUrl)
+	if (size === undefined) return false
+	return size.length <= MAX_IMAGE_DATA_URL_CHARS && size.base64Length <= MAX_IMAGE_ENCODED_BYTES && size.decodedBytes <= MAX_IMAGE_DECODED_BYTES
+}
 
 export const IMAGE_DETAILS: readonly ImageDetail[] = ['auto', 'low', 'high', 'original']
 

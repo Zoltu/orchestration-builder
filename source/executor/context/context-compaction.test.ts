@@ -259,7 +259,7 @@ describe('context manager compaction backstop', () => {
 		return {
 			config: { entryRole: 'main', roles: {}, tools: [] },
 			deployment: {
-				model: { name: 'm', apiBase: 'http://x', contextWindow, generation: {} },
+				model: { name: 'm', apiBase: 'http://x', contextWindow, supportsImageInput: false, generation: {} },
 				executor: { maxAgentDepth: 8, defaultToolTimeoutSeconds: 30, maxCompactionAttempts: 5 },
 				contextPolicy: { maxToolOutputChars: 4000 },
 			},

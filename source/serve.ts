@@ -11,7 +11,7 @@ import { createFlowFeedResponder } from './web/static/ts/flow-feed/index.js'
 import { createRunListFeedResponder } from './web/static/ts/run-list-feed/index.js'
 import { createStreamHub } from './web/stream-hub.js'
 import { createTaskSummarizer, shouldWriteCompletionSummary, type TaskSummarizer } from './summarize.js'
-import { writeFileAtomically, applyDeploymentOverride, applyLogLevel, createAppendLog, createBunSubprocessRunner, createCompletionHealthProbe, createDeleteCheckpoint, createDeletePauseRequest, createDeltaChannel, createDockerSecretReader, createGuildLoader, createImageStore, imageStoreDirectoryForRunsBase, createInterruptChannel, createInterruptQueue, createLlmCaller, createLlmFetch, createListCurrentRunIds, createListRunIds, createModelInfoProbe, createObservedLlmCaller, createOperatorPauseChannel, createOperatorPauseQueue, createProviderAutoResumeCoordinator, createProviderRecovery, createReadPauseRequestById, createReadPauseStateById, createReadPriorRootSnapshot, createReadProjectDoc, createReadProjectSettings, createReadQueueText, createReadRunCheckpointById, createReadRunFormat, createReadRunLogTextFrom, createReadRunLogTail, createReadRunMetaById, createReadRunMetaTextById, createReadRunPlanById, createReadRunSnapshotById, createReadRunSnapshotStats, createReadRunSummaryById, createReadTaskThreadSummaryTextById, createWriteTaskThreadSummaryTextById, createReadRunSummaryStats, createReadWorkspaceGitState, createResumeClarificationRun, createResumeErroredOrSuspendedRun, createResumeSuspendedRunAutomatically, createResumeParkedRun, createResumeYieldedRun, createReadWriteCapableStartedById, createRoleSnapshotStore, createRootSnapshotStore, createRunBaseTracker, createRunCheckpointExists, createRunDirectory, createRunDirectoryExists, createRunState, createRunSubmission, createSleep, createStateInvalidationChannel, createTaskQueue, createTerminatePausedRun, createTimeoutScheduler, createToolPlatform, createWebHumanBackend, createWriteCheckpoint, createWriteMeta, createWritePauseRequest, createWriteProjectSettings, createWriteQueueText, createWriteRunSummary, ensureOrchestrationGitExcluded, entryFrameLogLevel, generateRunId, HEALTH_PROBE_TIMEOUT_MS, llmUsagePayload, LOG_FILE_NAME, MODEL_PROBE_TIMEOUT_MS, nodeGitExcludeFilesystem, parseModelInfo, reconcileRunsOnStartup, isRunQueuedForResume, resolveDeploymentConfig, resolveDeploymentOverride, resolveKagiApiKey, resolveSecret, resumeExecutor, runExecutor, validateDeploymentFileConfig, validateDeploymentRoleReferences, validateHandlerRolesAreReadOnly, ConfigurationError, ValidationError, type AppendLog, type DeltaChannel, type ExecutorDependencies, type ImageStore, type InterruptChannel, type InvolvementLevel, type LoadedGuild, type LlmCaller, type LogLevel, type ModelApiProbe, type OperatorPauseChannel, type ProviderHealth, type ReadRunLogEvents, type ResumeRun, type RunCheckpoint, type StartRun, type WebHumanBackend } from './executor/index.js'
+import { writeFileAtomically, applyDeploymentOverride, applyLogLevel, createAppendLog, createBunImageProcessor, createBunSubprocessRunner, createCompletionHealthProbe, createDeleteCheckpoint, createDeletePauseRequest, createDeltaChannel, createDockerSecretReader, createGuildLoader, createImageStore, imageStoreDirectoryForRunsBase, createInterruptChannel, createInterruptQueue, createLlmCaller, createLlmFetch, createListCurrentRunIds, createListRunIds, createModelInfoProbe, createObservedLlmCaller, createOperatorPauseChannel, createOperatorPauseQueue, createProviderAutoResumeCoordinator, createProviderRecovery, createReadPauseRequestById, createReadPauseStateById, createReadPriorRootSnapshot, createReadProjectDoc, createReadProjectSettings, createReadQueueText, createReadRunCheckpointById, createReadRunFormat, createReadRunLogTextFrom, createReadRunLogTail, createReadRunMetaById, createReadRunMetaTextById, createReadRunPlanById, createReadRunSnapshotById, createReadRunSnapshotStats, createReadRunSummaryById, createReadTaskThreadSummaryTextById, createWriteTaskThreadSummaryTextById, createReadRunSummaryStats, createReadWorkspaceGitState, createResumeClarificationRun, createResumeErroredOrSuspendedRun, createResumeSuspendedRunAutomatically, createResumeParkedRun, createResumeYieldedRun, createReadWriteCapableStartedById, createRoleSnapshotStore, createRootSnapshotStore, createRunBaseTracker, createRunCheckpointExists, createRunDirectory, createRunDirectoryExists, createRunState, createRunSubmission, createSleep, createStateInvalidationChannel, createTaskQueue, createTerminatePausedRun, createTimeoutScheduler, createToolPlatform, createWebHumanBackend, createWriteCheckpoint, createWriteMeta, createWritePauseRequest, createWriteProjectSettings, createWriteQueueText, createWriteRunSummary, ensureOrchestrationGitExcluded, entryFrameLogLevel, generateRunId, HEALTH_PROBE_TIMEOUT_MS, llmUsagePayload, LOG_FILE_NAME, MODEL_PROBE_TIMEOUT_MS, nodeGitExcludeFilesystem, parseModelInfo, reconcileRunsOnStartup, isRunQueuedForResume, resolveDeploymentConfig, resolveDeploymentOverride, resolveKagiApiKey, resolveSecret, resumeExecutor, runExecutor, validateDeploymentFileConfig, validateDeploymentRoleReferences, validateHandlerRolesAreReadOnly, ConfigurationError, ValidationError, type AppendLog, type DeltaChannel, type ExecutorDependencies, type ImageProcessor, type ImageStore, type InterruptChannel, type InvolvementLevel, type LoadedGuild, type LlmCaller, type LogLevel, type ModelApiProbe, type OperatorPauseChannel, type ProviderHealth, type ReadRunLogEvents, type ResumeRun, type RunCheckpoint, type StartRun, type WebHumanBackend } from './executor/index.js'
 import { parseLogEvents } from './run-log/parse.js'
 import { createAppendThreadJournal, createAppendThreadJournalCursor, createReadRunLogStat, createReadThreadJournalText, createTaskThreadCoreReader, createTaskThreadReader, createTaskThreadSummarizer, createThreadJournalStore, createWriteThreadJournalText, type ThreadJournalStore } from './task-thread/index.js'
 
@@ -79,6 +79,7 @@ async function withRunBindings<T>(config: {
 	workspaceRootPath: string
 	runsBaseDir: string
 	imageStore: ImageStore
+	imageProcessor: ImageProcessor
 	taskThreadJournal: ThreadJournalStore
 }, runId: string, logLevel: LogLevel, invoke: (dependencies: ExecutorDependencies) => Promise<T>): Promise<T> {
 	const baseTracker = createRunBaseTracker()
@@ -92,8 +93,9 @@ async function withRunBindings<T>(config: {
 		runId,
 		logPath: path.join(config.runsBaseDir, runId, LOG_FILE_NAME),
 		maxToolOutputChars: config.loadedGuild.deployment.contextPolicy.maxToolOutputChars,
+		supportsImageInput: config.loadedGuild.deployment.model.supportsImageInput,
 		kagiApiKey: config.kagiApiKey,
-	}, { subprocessRunner })
+	}, { subprocessRunner, imageStore: config.imageStore, imageProcessor: config.imageProcessor })
 	excludeOrchestrationFromGit(config.workspaceRootPath)
 	const appendLog = createAppendLog(runId, config.runsBaseDir)
 	// The run's logging level applies at the single write chokepoint: every event the executor and the human backend emit funnels through this wrapper, so the heavy bodies are dropped once here and no emitter needs to know the level (see docs/reference.md "Logging level").
@@ -175,6 +177,7 @@ interface RunServiceConfig {
 	workspaceRootPath: string
 	runsBaseDir: string
 	imageStore: ImageStore
+	imageProcessor: ImageProcessor
 	taskThreadJournal: ThreadJournalStore
 }
 
@@ -321,6 +324,7 @@ async function serve(): Promise<void> {
 		const resolution = resolveDeploymentConfig(mergedDeployment, apiProbe)
 		console.log(`Model name: ${resolution.deployment.model.name} (from ${resolution.nameSource})`)
 		console.log(`Context window: ${resolution.deployment.model.contextWindow} (from ${resolution.contextWindowSource})`)
+		console.log(`Image input: ${resolution.deployment.model.supportsImageInput ? 'supported' : 'unsupported'} (from ${resolution.imageInputSource})`)
 		if (resolution.apiContextWindow !== undefined && mergedDeployment.model.contextWindow !== undefined && resolution.apiContextWindow !== mergedDeployment.model.contextWindow) {
 			console.log(`Context window override: the model API reports ${resolution.apiContextWindow}, replacing the configured ${mergedDeployment.model.contextWindow}`)
 		}
@@ -359,6 +363,7 @@ async function serve(): Promise<void> {
 		now: () => new Date().toISOString(),
 	})
 	const imageStore = createImageStore({ directory: imageStoreDirectoryForRunsBase(runsBaseDir) })
+	const imageProcessor = createBunImageProcessor()
 	const llmCaller = createLlmCaller(guild.deployment.model, apiKey, { llmFetch: createLlmFetch(), sleep: createSleep(), scheduleTimeout: createTimeoutScheduler(), random: Math.random, now: Date.now, imageStore })
 	// Only role calls reach the gate: the summarizer keeps the raw caller so a failed label can never mark the provider unhealthy or suspend unrelated work (docs/reference.md "Provider health gate").
 	const roleLlmCaller = createObservedLlmCaller(llmCaller, (result) => providerRecovery.observeRoleCall(result))
@@ -435,6 +440,7 @@ async function serve(): Promise<void> {
 		workspaceRootPath,
 		runsBaseDir,
 		imageStore,
+		imageProcessor,
 		taskThreadJournal,
 	}
 	const startRun = createStartRun(runConfig)
