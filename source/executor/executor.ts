@@ -11,6 +11,7 @@ import { runRole } from './engine.js'
 import { logEvent, type EngineContext, type EngineDependencies } from './engine-state.js'
 import { createInvocationJournal, humanAnswerPayload, toolCallId } from './invocation.js'
 import type { HumanBackend } from './human-backend.js'
+import type { ImageStore } from './images/index.js'
 import type { InterruptQueue } from './interrupts.js'
 import type { OperatorPauseQueue } from './operator-pause.js'
 import type { LlmCaller } from './llm.js'
@@ -29,6 +30,8 @@ export interface ExecutorDependencies {
 	appendLog: AppendLog
 	toolPlatform: ToolPlatform
 	humanBackend: HumanBackend
+	// The workspace-global image store: refs in messages and checkpoints resolve across run continuations.
+	imageStore: ImageStore
 	// The service-bound, resolved guild (the LoadedGuild constructed at startup, deployment included); not the loader's file-shaped LoadGuild, which the startup path completes first. The name deliberately differs from LoadGuild: the loader reads files, this field carries the already-loaded guild.
 	loadedGuild: LoadedGuild
 	createRunDirectory: RunDirectory
@@ -90,6 +93,7 @@ function buildEngineDependencies(deps: ExecutorDependencies, input: EngineDepend
 		toolPlatform: deps.toolPlatform,
 		invocationJournal: createInvocationJournal(deps.appendLog),
 		humanBackend: deps.humanBackend,
+		imageStore: deps.imageStore,
 		roleRegistry,
 		interruptQueue: deps.interruptQueue,
 		operatorPauseQueue: deps.operatorPauseQueue,

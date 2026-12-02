@@ -2,6 +2,9 @@ import { describe, expect, test } from 'bun:test'
 import { createLlmCaller, detectContextBudgetExceeded, type LlmFetch, type LlmFetchRequest, type LlmStreamDelta, type LlmStreamResponse, type ScheduleTimeout, type Sleep } from './llm.ts'
 import { SSE_MAX_LINE_CHARS } from './llm-sse.ts'
 import type { ResolvedModelConfig } from './types.js'
+import { createFakeImageStore } from './test-fixtures.ts'
+
+const testImageStore = createFakeImageStore()
 
 const MODEL: ResolvedModelConfig = {
 	name: 'test-model',
@@ -109,7 +112,7 @@ function happyPathChunks(): Uint8Array[] {
 describe('createLlmCaller request shaping', () => {
 	test('posts the model, mapped input, instructions, flat tools, and sampling parameters with the auth header', async () => {
 		const wire = createFakeWire([streamResponse(happyPathChunks())])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		await caller.call({
 			messages: [
 				{ role: 'system', content: 'You are a file agent.' },
@@ -136,18 +139,18 @@ describe('createLlmCaller request shaping', () => {
 
 	test('omits the auth header when the api key is absent or empty', async () => {
 		const wire = createFakeWire([streamResponse(happyPathChunks())])
-		const caller = createLlmCaller(MODEL, undefined, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, undefined, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		await caller.call({ messages: [{ role: 'user', content: 'hi' }] })
 		expect(wire.requests[0]?.headers['Authorization']).toBeUndefined()
 		const emptyWire = createFakeWire([streamResponse(happyPathChunks())])
-		const emptyCaller = createLlmCaller(MODEL, '', { llmFetch: emptyWire.llmFetch, sleep: emptyWire.sleep, scheduleTimeout: emptyWire.scheduleTimeout, random: emptyWire.random, now: emptyWire.now })
+		const emptyCaller = createLlmCaller(MODEL, '', { llmFetch: emptyWire.llmFetch, sleep: emptyWire.sleep, scheduleTimeout: emptyWire.scheduleTimeout, random: emptyWire.random, now: emptyWire.now, imageStore: testImageStore })
 		await emptyCaller.call({ messages: [{ role: 'user', content: 'hi' }] })
 		expect(emptyWire.requests[0]?.headers['Authorization']).toBeUndefined()
 	})
 
 	test('omits instructions and the optional sampling fields when unset, sending an empty tool list', async () => {
 		const wire = createFakeWire([streamResponse(happyPathChunks())])
-		const caller = createLlmCaller({ ...MODEL, generation: {} }, undefined, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller({ ...MODEL, generation: {} }, undefined, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		await caller.call({ messages: [{ role: 'user', content: 'hi' }] })
 		const body = JSON.parse(wire.requests[0]?.body ?? '{}')
 		expect(body.instructions).toBeUndefined()
@@ -160,7 +163,7 @@ describe('createLlmCaller request shaping', () => {
 describe('createLlmCaller pre-stream retry classification', () => {
 	test('network failures are retried with exponential backoff and reported after the final attempt', async () => {
 		const wire = createFakeWire([new Error('connection refused'), new Error('connection refused'), new Error('connection refused')])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({ kind: 'provider_failure', message: 'The model provider could not be reached after 3 attempts' })
 		expect(wire.requests).toHaveLength(3)
@@ -169,7 +172,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 
 	test('a connect failure keeps raw transport text out of the platform message', async () => {
 		const wire = createFakeWire([new Error('connect ECONNREFUSED https://private.example/v1/responses'), new Error('connect ECONNREFUSED https://private.example/v1/responses'), new Error('connect ECONNREFUSED https://private.example/v1/responses')])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		if (result.kind !== 'provider_failure') throw new Error(`expected provider_failure, got `)
 		expect(result.message).toBe('The model provider could not be reached after 3 attempts')
@@ -179,7 +182,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 
 	test('a 5xx is retried with exponential backoff and eventually succeeds', async () => {
 		const wire = createFakeWire([errorResponse(500, 'boom'), errorResponse(502, 'boom again'), streamResponse(happyPathChunks())])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result.kind).toBe('success')
 		expect(wire.requests).toHaveLength(3)
@@ -188,7 +191,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 
 	test('persistent 5xx fails after three attempts with the last error body', async () => {
 		const wire = createFakeWire([errorResponse(500, 'one'), errorResponse(500, 'two'), errorResponse(500, 'three')])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({ kind: 'provider_failure', message: 'The model provider is temporarily unavailable (HTTP 500) after 3 attempts', detail: 'three' })
 		expect(wire.requests).toHaveLength(3)
@@ -196,7 +199,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 
 	test('a 429 without context keywords is retried like a 5xx', async () => {
 		const wire = createFakeWire([errorResponse(429, 'rate limited'), streamResponse(happyPathChunks())])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result.kind).toBe('success')
 		expect(wire.sleeps).toEqual([200])
@@ -204,7 +207,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 
 	test('other 4xx statuses fail immediately with the error body and no retry', async () => {
 		const wire = createFakeWire([errorResponse(400, 'bad request: invalid tool schema')])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({ kind: 'provider_failure', message: 'The model provider rejected the request (HTTP 400)', detail: 'bad request: invalid tool schema' })
 		expect(wire.requests).toHaveLength(1)
@@ -214,7 +217,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 	test('a 402 with a JSON body surfaces the platform-authored billing message and the body text as the detail', async () => {
 		const body = JSON.stringify({ error: 'Insufficient credit on credit id abc: this request requires a minimum balance of $0.1875 and your current balance is $0.0176. Please top up.' })
 		const wire = createFakeWire([errorResponse(402, body)])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({ kind: 'provider_failure', message: 'The model provider reports insufficient quota or credit (HTTP 402)', detail: body })
 		if (result.kind !== 'provider_failure') throw new Error(`expected provider_failure, got ${result.kind}`)
@@ -227,7 +230,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 
 	test('a 401 fails immediately as auth without exposing the provider body in the message', async () => {
 		const wire = createFakeWire([errorResponse(401, 'invalid api key sk-secret')])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({ kind: 'provider_failure', message: 'The model provider rejected the credentials or access (HTTP 401)', detail: 'invalid api key sk-secret' })
 		if (result.kind !== 'provider_failure') throw new Error(`expected provider_failure, got ${result.kind}`)
@@ -238,7 +241,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 
 	test('a 403 without a billing signature fails immediately as auth', async () => {
 		const wire = createFakeWire([errorResponse(403, 'forbidden')])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({ kind: 'provider_failure', message: 'The model provider rejected the credentials or access (HTTP 403)', detail: 'forbidden' })
 		expect(wire.requests).toHaveLength(1)
@@ -248,7 +251,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 	test('a 403 whose body carries a quota signature is billing and is not retried', async () => {
 		const body = JSON.stringify({ error: { code: 'insufficient_quota', message: 'You exceeded your current quota.' } })
 		const wire = createFakeWire([errorResponse(403, body)])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({ kind: 'provider_failure', message: 'The model provider reports insufficient quota or credit (HTTP 403)', detail: body })
 		expect(wire.requests).toHaveLength(1)
@@ -258,7 +261,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 	test('a 429 whose body carries a quota signature is billing and is not retried', async () => {
 		const body = JSON.stringify({ error: { code: 'insufficient_quota', message: 'You exceeded your current quota, please check your plan and billing details.' } })
 		const wire = createFakeWire([errorResponse(429, body)])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({ kind: 'provider_failure', message: 'The model provider reports insufficient quota or credit (HTTP 429)', detail: body })
 		expect(wire.requests).toHaveLength(1)
@@ -268,7 +271,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 	test('a billing signature wins over context keywords on a 429', async () => {
 		const body = JSON.stringify({ error: { code: 'insufficient_quota', message: 'You exceeded your current quota: the token limit for this plan is exhausted. Billing required.' } })
 		const wire = createFakeWire([errorResponse(429, body)])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({ kind: 'provider_failure', message: 'The model provider reports insufficient quota or credit (HTTP 429)', detail: body })
 		expect(wire.requests).toHaveLength(1)
@@ -278,7 +281,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 	test('a 400 billing body does not suppress a genuine context keyword', async () => {
 		const body = JSON.stringify({ error: { message: 'payment required: the token limit was exceeded because the billing account has no credit balance' } })
 		const wire = createFakeWire([errorResponse(400, body)])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toEqual({ kind: 'context_budget_exceeded', promptTokens: 0, contextWindow: 1000 })
 		expect(wire.requests).toHaveLength(1)
@@ -287,7 +290,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 
 	test('a 2xx http_error without a body reports an unreadable response and retries as transient', async () => {
 		const wire = createFakeWire([errorResponse(200, ''), errorResponse(200, ''), errorResponse(200, '')])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({ kind: 'provider_failure', message: 'The model provider returned an empty or unreadable response (HTTP 200) after 3 attempts' })
 		expect(wire.requests).toHaveLength(3)
@@ -296,7 +299,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 
 	test('a 402 with Retry-After is still never retried or slept on', async () => {
 		const wire = createFakeWire([errorResponse(402, 'payment required', { 'retry-after': '1' })])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({ kind: 'provider_failure', message: 'The model provider reports insufficient quota or credit (HTTP 402)', detail: 'payment required' })
 		expect(wire.requests).toHaveLength(1)
@@ -305,7 +308,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 
 	test('a short Retry-After replaces the computed backoff', async () => {
 		const wire = createFakeWire([errorResponse(429, 'rate limited', { 'retry-after': '1' }), streamResponse(happyPathChunks())])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result.kind).toBe('success')
 		expect(wire.requests).toHaveLength(2)
@@ -314,7 +317,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 
 	test('a short HTTP-date Retry-After is honored relative to the injected clock', async () => {
 		const wire = createFakeWire([errorResponse(503, 'maintenance', { 'retry-after': new Date(NOW + 3_000).toUTCString() }), streamResponse(happyPathChunks())])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result.kind).toBe('success')
 		expect(wire.requests).toHaveLength(2)
@@ -323,7 +326,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 
 	test('a long Retry-After stops retrying immediately instead of holding the run inline', async () => {
 		const wire = createFakeWire([errorResponse(429, 'rate limited', { 'retry-after': '60' }), streamResponse(happyPathChunks())])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({
 			kind: 'provider_failure',
@@ -336,7 +339,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 
 	test('a malformed Retry-After falls back to the computed backoff', async () => {
 		const wire = createFakeWire([errorResponse(503, 'maintenance', { 'retry-after': 'soon' }), streamResponse(happyPathChunks())])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result.kind).toBe('success')
 		expect(wire.requests).toHaveLength(2)
@@ -345,7 +348,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 
 	test('a past HTTP-date Retry-After falls back to the computed backoff', async () => {
 		const wire = createFakeWire([errorResponse(503, 'maintenance', { 'retry-after': new Date(NOW - 1_000).toUTCString() }), streamResponse(happyPathChunks())])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result.kind).toBe('success')
 		expect(wire.requests).toHaveLength(2)
@@ -354,7 +357,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 
 	test('a zero Retry-After is floored so it cannot spin immediately', async () => {
 		const wire = createFakeWire([errorResponse(429, 'rate limited', { 'retry-after': '0' }), streamResponse(happyPathChunks())])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result.kind).toBe('success')
 		expect(wire.requests).toHaveLength(2)
@@ -363,7 +366,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 
 	test('an HTTP-date Retry-After over the cap stops immediately', async () => {
 		const wire = createFakeWire([errorResponse(429, 'rate limited', { 'retry-after': new Date(NOW + 60_000).toUTCString() }), streamResponse(happyPathChunks())])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({
 			kind: 'provider_failure',
@@ -376,7 +379,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 
 	test('an over-cap Retry-After on a later attempt stops immediately after the earlier backoff', async () => {
 		const wire = createFakeWire([errorResponse(500, 'one'), errorResponse(429, 'rate limited', { 'retry-after': '60' }), streamResponse(happyPathChunks())])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({
 			kind: 'provider_failure',
@@ -389,7 +392,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 
 	test('retry backoff uses the injected random source for full jitter', async () => {
 		const wire = createFakeWire([errorResponse(500, 'one'), errorResponse(502, 'two'), streamResponse(happyPathChunks())], [0.25, 0.75])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result.kind).toBe('success')
 		expect(wire.sleeps).toEqual([100, 300])
@@ -397,7 +400,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 
 	test('an error body past the detail cap is truncated with an explicit marker', async () => {
 		const wire = createFakeWire([errorResponse(402, 'x'.repeat(3000))])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		if (result.kind !== 'provider_failure') throw new Error(`expected provider_failure, got ${result.kind}`)
 		expect(result.detail).toBeDefined()
@@ -407,7 +410,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 
 	test('an error response with an empty body carries no detail', async () => {
 		const wire = createFakeWire([errorResponse(402, '')])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({ kind: 'provider_failure', message: 'The model provider reports insufficient quota or credit (HTTP 402)' })
 	})
@@ -415,7 +418,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 	test('a 400 whose plain body reports the context overflow is context_budget_exceeded with the endpoint prompt tokens', async () => {
 		const body = JSON.stringify({ error: { message: 'This model maximum context length was exceeded', prompt_tokens: 4242 } })
 		const wire = createFakeWire([errorResponse(400, body)])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toEqual({ kind: 'context_budget_exceeded', promptTokens: 4242, contextWindow: 1000 })
 		expect(wire.requests).toHaveLength(1)
@@ -426,7 +429,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 		const raw = JSON.stringify({ error: { prompt_tokens: 12345 } })
 		const body = JSON.stringify({ error: { message: 'upstream provider error: context length exceeded', metadata: { raw } } })
 		const wire = createFakeWire([errorResponse(429, body)])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toEqual({ kind: 'context_budget_exceeded', promptTokens: 12345, contextWindow: 1000 })
 		expect(wire.requests).toHaveLength(1)
@@ -436,7 +439,7 @@ describe('createLlmCaller pre-stream retry classification', () => {
 describe('createLlmCaller stream consumption', () => {
 	test('a full stream with reasoning, content, and a tool call maps usage, call ids, and the tool_calls finish reason', async () => {
 		const wire = createFakeWire([streamResponse(happyPathChunks())])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [{ role: 'user', content: 'hi' }] })
 		expect(result).toEqual({
 			kind: 'success',
@@ -457,7 +460,7 @@ describe('createLlmCaller stream consumption', () => {
 		], () => {
 			cancelled = true
 		})])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		if (result.kind !== 'success') throw new Error(`expected success, got ${result.kind}`)
 		expect(result.content).toBe('first')
@@ -471,7 +474,7 @@ describe('createLlmCaller stream consumption', () => {
 			'data: [DONE]\n\n',
 			dataLine(completedEvent([{ type: 'message', content: [{ type: 'output_text', text: 'never read' }] }])),
 		]))])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({ kind: 'provider_failure', message: 'SSE stream ended without a terminal event (no deltas received)' })
 		expect(wire.requests).toHaveLength(1)
@@ -484,7 +487,7 @@ describe('createLlmCaller stream consumption', () => {
 			dataLine({ type: 'response.in_progress' }),
 			dataLine({ type: 'response.incomplete', response: { status: 'incomplete', output: [], incomplete_details: { reason: 'max_output_tokens' } } }),
 		]))])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toEqual({ kind: 'llm_unavailable', message: 'completion budget exhausted before any content was produced (finish_reason: length)' })
 		expect(wire.requests).toHaveLength(1)
@@ -496,7 +499,7 @@ describe('createLlmCaller stream consumption', () => {
 			dataLine({ type: 'output_text.delta', item_id: 'm1', delta: 'partial' }),
 			dataLine({ error: { message: 'generation failed' } }),
 		]))])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		// The stream error's raw payload rides as the detail, so the body behind the platform-authored message stays reviewable.
 		expect(result).toMatchObject({ kind: 'provider_failure', category: 'novel', message: 'The model provider returned an unexpected response', detail: '{"error":{"message":"generation failed"}}' })
@@ -508,7 +511,7 @@ describe('createLlmCaller stream consumption', () => {
 		const wire = createFakeWire([streamResponse(encodedChunks([
 			dataLine({ type: 'response.failed', response: { status: 'failed', error: { message: 'generation failed' } } }),
 		]))])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({ kind: 'provider_failure', category: 'novel', message: 'The model provider returned an unexpected response', detail: '{"error":{"message":"generation failed"}}' })
 		expect(wire.requests).toHaveLength(1)
@@ -519,7 +522,7 @@ describe('createLlmCaller stream consumption', () => {
 		const wire = createFakeWire([streamResponse(encodedChunks([
 			dataLine({ type: 'error', error: { type: 'authentication_error', message: 'bad key' } }),
 		]))])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({ kind: 'provider_failure', category: 'auth', httpStatus: 401 })
 		expect(wire.requests).toHaveLength(1)
@@ -529,7 +532,7 @@ describe('createLlmCaller stream consumption', () => {
 		const wire = createFakeWire([streamResponse(encodedChunks([
 			dataLine({ error: { type: 'invalid_request_error', message: 'bad schema' } }),
 		]))])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({ kind: 'provider_failure', category: 'request_rejected', httpStatus: 400 })
 		expect(wire.requests).toHaveLength(1)
@@ -540,7 +543,7 @@ describe('createLlmCaller stream consumption', () => {
 			dataLine({ type: 'output_text.delta', item_id: 'm1', delta: 'partial' }),
 			dataLine({ error: { code: 402, cause: 'insufficient credit' } }),
 		]))])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({ kind: 'provider_failure', category: 'billing', httpStatus: 402, partialOutput: true, message: 'The model provider reports insufficient quota or credit (HTTP 402)', detail: '{"error":{"code":402,"cause":"insufficient credit"}}' })
 		expect(wire.requests).toHaveLength(1)
@@ -552,7 +555,7 @@ describe('createLlmCaller stream consumption', () => {
 			dataLine({ type: 'response.created' }),
 			dataLine({ type: 'reasoning_text.delta', item_id: 'r1', delta: 'cut off mid-thought' }),
 		]))])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({ kind: 'provider_failure', message: 'SSE stream ended without a terminal event (deltas received for 1 item(s))' })
 		expect(wire.requests).toHaveLength(1)
@@ -561,7 +564,7 @@ describe('createLlmCaller stream consumption', () => {
 
 	test('non-SSE lines are skipped and a stream of only them ends without a terminal event', async () => {
 		const wire = createFakeWire([streamResponse(encodedChunks(['hello\n\n', ': keep-alive\n\n', 'event: ping\n\n']))])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({ kind: 'provider_failure', message: 'SSE stream ended without a terminal event (no deltas received)' })
 		expect(wire.requests).toHaveLength(1)
@@ -578,7 +581,7 @@ describe('createLlmCaller stream consumption', () => {
 			bytes.slice(0, cut),
 			bytes.slice(cut),
 		])])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		if (result.kind !== 'success') throw new Error(`expected success, got ${result.kind}`)
 		expect(result.content).toBe('héllo')
@@ -593,7 +596,7 @@ describe('createLlmCaller stream consumption', () => {
 			},
 		})
 		const wire = createFakeWire([{ kind: 'stream', status: 200, stream: failingStream() }, { kind: 'stream', status: 200, stream: failingStream() }, { kind: 'stream', status: 200, stream: failingStream() }])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		if (result.kind !== 'provider_failure') throw new Error(`expected provider_failure, got ${result.kind}`)
 		expect(result.message).toContain('SSE stream read failed')
@@ -616,7 +619,7 @@ describe('createLlmCaller stream consumption', () => {
 			},
 		})
 		const wire = createFakeWire([{ kind: 'stream', status: 200, stream: failingStream() }, { kind: 'stream', status: 200, stream: failingStream() }, { kind: 'stream', status: 200, stream: failingStream() }])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({ kind: 'provider_failure', category: 'transient', attempts: 3, partialOutput: false })
 		expect(wire.requests).toHaveLength(3)
@@ -632,7 +635,7 @@ describe('createLlmCaller stream consumption', () => {
 		], () => {
 			cancelled = true
 		})])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		if (result.kind !== 'provider_failure') throw new Error(`expected provider_failure, got ${result.kind}`)
 		expect(result.message).toBe('SSE protocol failure (no terminal event observed; no deltas received)')
@@ -649,7 +652,7 @@ describe('createLlmCaller stream consumption', () => {
 			...encodedChunks([dataLine({ type: 'response.created' })]),
 			bytes.slice(0, 'data: h'.length + 1),
 		])])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({ kind: 'provider_failure', message: 'SSE stream ended without a terminal event (no deltas received)' })
 	})
@@ -666,7 +669,7 @@ describe('createLlmCaller streaming deltas', () => {
 			new TextEncoder().encode(reasoningLine.slice(cut) + dataLine({ type: 'output_text.delta', item_id: 'm1', delta: 'Hello' }) + dataLine({ type: 'function_call_arguments.delta', item_id: 'f1', delta: '{"x"' })),
 			...encodedChunks([dataLine(completedEvent([{ type: 'message', content: [{ type: 'output_text', text: 'Hello' }] }]))]),
 		])])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const deltas: LlmStreamDelta[] = []
 		const result = await caller.call({ messages: [], onDelta: (delta) => deltas.push(delta) })
 		expect(result.kind).toBe('success')
@@ -680,7 +683,7 @@ describe('createLlmCaller streaming deltas', () => {
 
 	test('a retried attempt opens with a reset content delta before the new attempt re-emits its deltas, and a failed connect that produces no deltas emits nothing', async () => {
 		const wire = createFakeWire([errorResponse(500, 'boom'), streamResponse(happyPathChunks())])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const deltas: LlmStreamDelta[] = []
 		const result = await caller.call({ messages: [], onDelta: (delta) => deltas.push(delta) })
 		expect(result.kind).toBe('success')
@@ -699,7 +702,7 @@ describe('createLlmCaller streaming deltas', () => {
 			streamResponse(degenerate),
 			streamResponse(encodedChunks([dataLine(completedEvent([{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }]))])),
 		])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const deltas: LlmStreamDelta[] = []
 		const result = await caller.call({ messages: [], onDelta: (delta) => deltas.push(delta) })
 		expect(result.kind).toBe('success')
@@ -712,7 +715,7 @@ describe('createLlmCaller streaming deltas', () => {
 
 	test('the first attempt opens with a reset before its first delta too', async () => {
 		const wire = createFakeWire([streamResponse(happyPathChunks())])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const deltas: LlmStreamDelta[] = []
 		await caller.call({ messages: [], onDelta: (delta) => deltas.push(delta) })
 		expect(deltas[0]).toEqual({ field: 'content', text: '', reset: true })
@@ -757,7 +760,7 @@ describe('createLlmCaller output start', () => {
 		]
 		for (const script of scripts) {
 			const wire = createFakeWire([streamResponse(script.chunks)])
-			const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+			const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 			const ordered: Array<'start' | 'delta'> = []
 			const result = await caller.call({
 				messages: [],
@@ -785,7 +788,7 @@ describe('createLlmCaller output start', () => {
 			': keep-alive\n\n',
 			dataLine(completedEvent([{ type: 'message', content: [{ type: 'output_text', text: 'answer' }] }])),
 		]))])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		let starts = 0
 		const result = await caller.call({ messages: [], onOutputStart: () => { starts++ } })
 		expect(result.kind).toBe('success')
@@ -798,7 +801,7 @@ describe('createLlmCaller output start', () => {
 			dataLine(completedEvent([])),
 		])
 		const wire = createFakeWire([streamResponse(degenerate), streamResponse(happyPathChunks())])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		let starts = 0
 		const result = await caller.call({ messages: [], onOutputStart: () => { starts++ } })
 		expect(result.kind).toBe('success')
@@ -809,7 +812,7 @@ describe('createLlmCaller output start', () => {
 	test('a throwing onOutputStart rejects with the callback error instead of a provider failure and releases the stream', async () => {
 		let cancelled = false
 		const wire = createFakeWire([streamResponse(happyPathChunks(), () => { cancelled = true })])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const failure = new Error('log write failed')
 		await expect(caller.call({ messages: [], onOutputStart: () => { throw failure } })).rejects.toBe(failure)
 		expect(cancelled).toBe(true)
@@ -818,7 +821,7 @@ describe('createLlmCaller output start', () => {
 	test('a throwing onDelta rejects with the callback error instead of a provider failure and releases the stream', async () => {
 		let cancelled = false
 		const wire = createFakeWire([streamResponse(happyPathChunks(), () => { cancelled = true })])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const failure = new Error('client push failed')
 		await expect(caller.call({ messages: [], onDelta: () => { throw failure } })).rejects.toBe(failure)
 		expect(cancelled).toBe(true)
@@ -826,7 +829,7 @@ describe('createLlmCaller output start', () => {
 
 	test('onOutputStart fires on a later attempt when earlier attempts produced no output', async () => {
 		const wire = createFakeWire([streamResponse(encodedChunks([dataLine(completedEvent([]))])), streamResponse(happyPathChunks())])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		let starts = 0
 		const result = await caller.call({ messages: [], onOutputStart: () => { starts++ } })
 		expect(result.kind).toBe('success')
@@ -840,7 +843,7 @@ describe('createLlmCaller result mapping', () => {
 		const wire = createFakeWire([streamResponse(encodedChunks([
 			dataLine(completedEvent([{ type: 'message', content: [{ type: 'output_text', text: 'answer' }] }], { input_tokens: 7, output_tokens: 3 })),
 		]))])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toEqual({
 			kind: 'success',
@@ -856,7 +859,7 @@ describe('createLlmCaller result mapping', () => {
 		const wire = createFakeWire([streamResponse(encodedChunks([
 			dataLine(completedEvent([{ type: 'function_call', name: 'no_id_tool', arguments: '{}' }])),
 		]))])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		if (result.kind !== 'success') throw new Error(`expected success, got ${result.kind}`)
 		expect(result.toolCalls).toEqual([{ id: 'call_0', type: 'function', function: { name: 'no_id_tool', arguments: '{}' } }])
@@ -867,7 +870,7 @@ describe('createLlmCaller result mapping', () => {
 		const wire = createFakeWire([streamResponse(encodedChunks([
 			dataLine({ type: 'response.incomplete', response: { status: 'incomplete', output: [{ type: 'message', content: [{ type: 'output_text', text: 'partial answer' }] }], incomplete_details: { reason: 'max_output_tokens' } } }),
 		]))])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		if (result.kind !== 'success') throw new Error(`expected success, got ${result.kind}`)
 		expect(result.content).toBe('partial answer')
@@ -880,7 +883,7 @@ describe('createLlmCaller degenerate completed streams', () => {
 	test('a completed stream with empty content and no tool calls is retried with backoff and then fails', async () => {
 		const chunks = encodedChunks([dataLine(completedEvent([]))])
 		const wire = createFakeWire([streamResponse(chunks), streamResponse(chunks), streamResponse(chunks)])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toEqual({ kind: 'llm_unavailable', message: 'empty response (no content, no tool calls)' })
 		expect(wire.requests).toHaveLength(3)
@@ -890,7 +893,7 @@ describe('createLlmCaller degenerate completed streams', () => {
 	test('whitespace-only content under finish reason length counts as empty and fails immediately', async () => {
 		const chunks = encodedChunks([dataLine({ type: 'response.incomplete', response: { status: 'incomplete', output: [{ type: 'message', content: [{ type: 'output_text', text: '   ' }] }], incomplete_details: { reason: 'max_output_tokens' } } })])
 		const wire = createFakeWire([streamResponse(chunks)])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toEqual({ kind: 'llm_unavailable', message: 'completion budget exhausted before any content was produced (finish_reason: length)' })
 		expect(wire.requests).toHaveLength(1)
@@ -900,7 +903,7 @@ describe('createLlmCaller degenerate completed streams', () => {
 	test('empty content with tool calls stays a success', async () => {
 		const chunks = encodedChunks([dataLine(completedEvent([{ type: 'function_call', call_id: 'call_1', name: 'read_file', arguments: '{"path":"a.ts"}' }]))])
 		const wire = createFakeWire([streamResponse(chunks)])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		if (result.kind !== 'success') throw new Error(`expected success, got ${result.kind}`)
 		expect(result.toolCalls).toHaveLength(1)
@@ -921,7 +924,7 @@ describe('createLlmCaller retry spend', () => {
 			streamResponse(degenerateChunks({ input_tokens: 100, output_tokens: 0, input_tokens_details: { cached_tokens: 40 } })),
 			streamResponse(finalChunks),
 		])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toEqual({
 			kind: 'success',
@@ -941,7 +944,7 @@ describe('createLlmCaller retry spend', () => {
 			streamResponse(degenerateChunks({ input_tokens: 120, output_tokens: 4, input_tokens_details: { cached_tokens: 50 } })),
 			streamResponse(finalChunks),
 		])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		if (result.kind !== 'success') throw new Error(`expected success, got ${result.kind}`)
 		expect(result.discardedRetrySpend).toEqual({ attempts: 2, usage: { promptTokens: 220, completionTokens: 4, cachedPromptTokens: 80 } })
@@ -953,7 +956,7 @@ describe('createLlmCaller retry spend', () => {
 			streamResponse(degenerateChunks()),
 			streamResponse(finalChunks),
 		])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		if (result.kind !== 'success') throw new Error(`expected success, got ${result.kind}`)
 		expect(result.discardedRetrySpend).toEqual({ attempts: 2, usage: { promptTokens: 100, completionTokens: 0, cachedPromptTokens: 40 } })
@@ -965,7 +968,7 @@ describe('createLlmCaller retry spend', () => {
 			streamResponse(degenerateChunks()),
 			streamResponse(finalChunks),
 		])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		if (result.kind !== 'success') throw new Error(`expected success, got ${result.kind}`)
 		expect(result.discardedRetrySpend).toEqual({ attempts: 2 })
@@ -977,7 +980,7 @@ describe('createLlmCaller retry spend', () => {
 			streamResponse(degenerateChunks({ input_tokens_details: { cached_tokens: 40 } })),
 			streamResponse(finalChunks),
 		])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		if (result.kind !== 'success') throw new Error(`expected success, got ${result.kind}`)
 		expect(result.discardedRetrySpend).toEqual({ attempts: 1, usage: { promptTokens: 0, completionTokens: 0, cachedPromptTokens: 40 } })
@@ -988,7 +991,7 @@ describe('createLlmCaller retry spend', () => {
 			streamResponse(degenerateChunks({ input_tokens: 100, output_tokens: 0 })),
 			streamResponse(encodedChunks([dataLine(completedEvent([{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }]))])),
 		])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		if (result.kind !== 'success') throw new Error(`expected success, got ${result.kind}`)
 		expect(result.usage).toBeUndefined()
@@ -997,7 +1000,7 @@ describe('createLlmCaller retry spend', () => {
 
 	test('a clean first-attempt success carries no retry spend', async () => {
 		const wire = createFakeWire([streamResponse(finalChunks)])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		if (result.kind !== 'success') throw new Error(`expected success, got ${result.kind}`)
 		expect(result.discardedRetrySpend).toBeUndefined()
@@ -1106,7 +1109,7 @@ describe('createLlmCaller stall timeouts', () => {
 			const id = setTimeout(callback, 0)
 			return () => clearTimeout(id)
 		}
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch, sleep, scheduleTimeout, random: () => 1, now: () => NOW })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch, sleep, scheduleTimeout, random: () => 1, now: () => NOW, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({ kind: 'provider_failure', message: 'The model provider could not be reached after 3 attempts. The connection timed out after 30000ms.' })
 		expect(requests).toHaveLength(3)
@@ -1130,7 +1133,7 @@ describe('createLlmCaller stall timeouts', () => {
 			{ kind: 'stream', status: 200, stream: stalledStream() },
 			{ kind: 'stream', status: 200, stream: stalledStream() },
 		])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [] })
 		expect(result).toMatchObject({ kind: 'provider_failure', message: 'no bytes arrived within 120000ms' })
 		expect(wire.requests).toHaveLength(3)
@@ -1143,7 +1146,7 @@ describe('createLlmCaller stall timeouts', () => {
 	test('a slow-but-flowing stream is never aborted: bytes within the idle window reset the timer on every chunk', async () => {
 		// The happy-path body is eleven separately enqueued chunks, so every read arms a fresh idle timer and must cancel it again before the fake's macrotask can fire it.
 		const wire = createFakeWire([streamResponse(happyPathChunks())])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [{ role: 'user', content: 'hi' }] })
 		if (result.kind !== 'success') throw new Error(`expected success, got ${result.kind}`)
 		expect(wire.timersFired()).toBe(0)
@@ -1151,7 +1154,7 @@ describe('createLlmCaller stall timeouts', () => {
 
 	test('a successful call is unaffected by the timeout composition', async () => {
 		const wire = createFakeWire([streamResponse(happyPathChunks())])
-		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now })
+		const caller = createLlmCaller(MODEL, API_KEY, { llmFetch: wire.llmFetch, sleep: wire.sleep, scheduleTimeout: wire.scheduleTimeout, random: wire.random, now: wire.now, imageStore: testImageStore })
 		const result = await caller.call({ messages: [{ role: 'user', content: 'hi' }] })
 		expect(result).toEqual({
 			kind: 'success',

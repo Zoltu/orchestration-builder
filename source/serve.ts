@@ -11,7 +11,7 @@ import { createFlowFeedResponder } from './web/static/ts/flow-feed/index.js'
 import { createRunListFeedResponder } from './web/static/ts/run-list-feed/index.js'
 import { createStreamHub } from './web/stream-hub.js'
 import { createTaskSummarizer, shouldWriteCompletionSummary, type TaskSummarizer } from './summarize.js'
-import { writeFileAtomically, applyDeploymentOverride, applyLogLevel, createAppendLog, createBunSubprocessRunner, createCompletionHealthProbe, createDeleteCheckpoint, createDeletePauseRequest, createDeltaChannel, createDockerSecretReader, createGuildLoader, createInterruptChannel, createInterruptQueue, createLlmCaller, createLlmFetch, createListCurrentRunIds, createListRunIds, createModelInfoProbe, createObservedLlmCaller, createOperatorPauseChannel, createOperatorPauseQueue, createProviderAutoResumeCoordinator, createProviderRecovery, createReadPauseRequestById, createReadPauseStateById, createReadPriorRootSnapshot, createReadProjectDoc, createReadProjectSettings, createReadQueueText, createReadRunCheckpointById, createReadRunFormat, createReadRunLogTextFrom, createReadRunLogTail, createReadRunMetaById, createReadRunMetaTextById, createReadRunPlanById, createReadRunSnapshotById, createReadRunSnapshotStats, createReadRunSummaryById, createReadTaskThreadSummaryTextById, createWriteTaskThreadSummaryTextById, createReadRunSummaryStats, createReadWorkspaceGitState, createResumeClarificationRun, createResumeErroredOrSuspendedRun, createResumeSuspendedRunAutomatically, createResumeParkedRun, createResumeYieldedRun, createReadWriteCapableStartedById, createRoleSnapshotStore, createRootSnapshotStore, createRunBaseTracker, createRunCheckpointExists, createRunDirectory, createRunDirectoryExists, createRunState, createRunSubmission, createSleep, createStateInvalidationChannel, createTaskQueue, createTerminatePausedRun, createTimeoutScheduler, createToolPlatform, createWebHumanBackend, createWriteCheckpoint, createWriteMeta, createWritePauseRequest, createWriteProjectSettings, createWriteQueueText, createWriteRunSummary, ensureOrchestrationGitExcluded, entryFrameLogLevel, generateRunId, HEALTH_PROBE_TIMEOUT_MS, llmUsagePayload, LOG_FILE_NAME, MODEL_PROBE_TIMEOUT_MS, nodeGitExcludeFilesystem, parseModelInfo, reconcileRunsOnStartup, isRunQueuedForResume, resolveDeploymentConfig, resolveDeploymentOverride, resolveKagiApiKey, resolveSecret, resumeExecutor, runExecutor, validateDeploymentFileConfig, validateDeploymentRoleReferences, validateHandlerRolesAreReadOnly, ConfigurationError, ValidationError, type AppendLog, type DeltaChannel, type ExecutorDependencies, type InterruptChannel, type InvolvementLevel, type LoadedGuild, type LlmCaller, type LogLevel, type ModelApiProbe, type OperatorPauseChannel, type ProviderHealth, type ReadRunLogEvents, type ResumeRun, type RunCheckpoint, type StartRun, type WebHumanBackend } from './executor/index.js'
+import { writeFileAtomically, applyDeploymentOverride, applyLogLevel, createAppendLog, createBunSubprocessRunner, createCompletionHealthProbe, createDeleteCheckpoint, createDeletePauseRequest, createDeltaChannel, createDockerSecretReader, createGuildLoader, createImageStore, imageStoreDirectoryForRunsBase, createInterruptChannel, createInterruptQueue, createLlmCaller, createLlmFetch, createListCurrentRunIds, createListRunIds, createModelInfoProbe, createObservedLlmCaller, createOperatorPauseChannel, createOperatorPauseQueue, createProviderAutoResumeCoordinator, createProviderRecovery, createReadPauseRequestById, createReadPauseStateById, createReadPriorRootSnapshot, createReadProjectDoc, createReadProjectSettings, createReadQueueText, createReadRunCheckpointById, createReadRunFormat, createReadRunLogTextFrom, createReadRunLogTail, createReadRunMetaById, createReadRunMetaTextById, createReadRunPlanById, createReadRunSnapshotById, createReadRunSnapshotStats, createReadRunSummaryById, createReadTaskThreadSummaryTextById, createWriteTaskThreadSummaryTextById, createReadRunSummaryStats, createReadWorkspaceGitState, createResumeClarificationRun, createResumeErroredOrSuspendedRun, createResumeSuspendedRunAutomatically, createResumeParkedRun, createResumeYieldedRun, createReadWriteCapableStartedById, createRoleSnapshotStore, createRootSnapshotStore, createRunBaseTracker, createRunCheckpointExists, createRunDirectory, createRunDirectoryExists, createRunState, createRunSubmission, createSleep, createStateInvalidationChannel, createTaskQueue, createTerminatePausedRun, createTimeoutScheduler, createToolPlatform, createWebHumanBackend, createWriteCheckpoint, createWriteMeta, createWritePauseRequest, createWriteProjectSettings, createWriteQueueText, createWriteRunSummary, ensureOrchestrationGitExcluded, entryFrameLogLevel, generateRunId, HEALTH_PROBE_TIMEOUT_MS, llmUsagePayload, LOG_FILE_NAME, MODEL_PROBE_TIMEOUT_MS, nodeGitExcludeFilesystem, parseModelInfo, reconcileRunsOnStartup, isRunQueuedForResume, resolveDeploymentConfig, resolveDeploymentOverride, resolveKagiApiKey, resolveSecret, resumeExecutor, runExecutor, validateDeploymentFileConfig, validateDeploymentRoleReferences, validateHandlerRolesAreReadOnly, ConfigurationError, ValidationError, type AppendLog, type DeltaChannel, type ExecutorDependencies, type ImageStore, type InterruptChannel, type InvolvementLevel, type LoadedGuild, type LlmCaller, type LogLevel, type ModelApiProbe, type OperatorPauseChannel, type ProviderHealth, type ReadRunLogEvents, type ResumeRun, type RunCheckpoint, type StartRun, type WebHumanBackend } from './executor/index.js'
 import { parseLogEvents } from './run-log/parse.js'
 import { createAppendThreadJournal, createAppendThreadJournalCursor, createReadRunLogStat, createReadThreadJournalText, createTaskThreadCoreReader, createTaskThreadReader, createTaskThreadSummarizer, createThreadJournalStore, createWriteThreadJournalText, type ThreadJournalStore } from './task-thread/index.js'
 
@@ -78,6 +78,7 @@ async function withRunBindings<T>(config: {
 	guildPath: string
 	workspaceRootPath: string
 	runsBaseDir: string
+	imageStore: ImageStore
 	taskThreadJournal: ThreadJournalStore
 }, runId: string, logLevel: LogLevel, invoke: (dependencies: ExecutorDependencies) => Promise<T>): Promise<T> {
 	const baseTracker = createRunBaseTracker()
@@ -127,6 +128,7 @@ async function withRunBindings<T>(config: {
 		deleteCheckpoint: createDeleteCheckpoint(runId, config.runsBaseDir),
 		toolPlatform,
 		humanBackend: config.humanBackend,
+		imageStore: config.imageStore,
 		interruptQueue,
 		operatorPauseQueue,
 		deletePauseRequest: () => deletePauseRequest(runId),
@@ -172,6 +174,7 @@ interface RunServiceConfig {
 	guildPath: string
 	workspaceRootPath: string
 	runsBaseDir: string
+	imageStore: ImageStore
 	taskThreadJournal: ThreadJournalStore
 }
 
@@ -355,7 +358,8 @@ async function serve(): Promise<void> {
 		readLastProbeFailure: () => providerRecovery.readLastProbeFailure(),
 		now: () => new Date().toISOString(),
 	})
-	const llmCaller = createLlmCaller(guild.deployment.model, apiKey, { llmFetch: createLlmFetch(), sleep: createSleep(), scheduleTimeout: createTimeoutScheduler(), random: Math.random, now: Date.now })
+	const imageStore = createImageStore({ directory: imageStoreDirectoryForRunsBase(runsBaseDir) })
+	const llmCaller = createLlmCaller(guild.deployment.model, apiKey, { llmFetch: createLlmFetch(), sleep: createSleep(), scheduleTimeout: createTimeoutScheduler(), random: Math.random, now: Date.now, imageStore })
 	// Only role calls reach the gate: the summarizer keeps the raw caller so a failed label can never mark the provider unhealthy or suspend unrelated work (docs/reference.md "Provider health gate").
 	const roleLlmCaller = createObservedLlmCaller(llmCaller, (result) => providerRecovery.observeRoleCall(result))
 
@@ -430,6 +434,7 @@ async function serve(): Promise<void> {
 		guildPath: GUILD_PATH,
 		workspaceRootPath,
 		runsBaseDir,
+		imageStore,
 		taskThreadJournal,
 	}
 	const startRun = createStartRun(runConfig)

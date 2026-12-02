@@ -1,4 +1,5 @@
 import type { LlmCallResult, LlmRequest, LlmUsage, ResolvedModelConfig } from './types.js'
+import type { ImageStore } from './images/index.js'
 import { beginsModelOutput, createResponsesStreamAccumulator, createSseLineAssembler, mapHistoryToResponsesInput, mapTerminalResponseToCallResult, mapToolManifestsToResponsesTools, OversizedSseLineError, parseSseDataPayload, streamDeltaOf, type ResponsesStreamSnapshot, type SseDataPayload } from './llm-sse.js'
 import { classifyProviderFailure, classifyStreamProviderFailure, hasBillingSignature, type ProviderFailureClassification } from './provider-failure.js'
 import { asRecord, isObject, safeJsonParse } from './validation.js'
@@ -69,6 +70,7 @@ export interface LlmCallerDependencies {
 	scheduleTimeout: ScheduleTimeout
 	random: () => number
 	now: () => number
+	imageStore: ImageStore
 }
 
 type ParsedSuccess = Extract<LlmCallResult, { kind: 'success' }>
@@ -378,7 +380,7 @@ const LLM_STREAM_IDLE_TIMEOUT_MS = 120_000
 // The API key is a runtime credential (ORCHESTRATOR_API_KEY), so it rides as its own argument rather than a field on the model config — the deployment config file must never carry it. The caller takes the resolved model: the executor only ever runs with a complete model.
 export function createLlmCaller(model: ResolvedModelConfig, apiKey: string | undefined, dependencies: LlmCallerDependencies): LlmCaller {
 	async function call(request: LlmRequest): Promise<LlmCallResult> {
-		const mappedHistory = mapHistoryToResponsesInput(request.messages)
+		const mappedHistory = mapHistoryToResponsesInput(request.messages, (reference) => dependencies.imageStore.read(reference))
 		const body: Record<string, unknown> = {
 			model: model.name,
 			input: mappedHistory.input,
@@ -389,6 +391,7 @@ export function createLlmCaller(model: ResolvedModelConfig, apiKey: string | und
 		if (mappedHistory.instructions !== undefined) body['instructions'] = mappedHistory.instructions
 		if (model.generation.maxTokens !== undefined) body['max_output_tokens'] = model.generation.maxTokens
 		if (model.generation.temperature !== undefined) body['temperature'] = model.generation.temperature
+		if (request.onRequest !== undefined) request.onRequest(body)
 
 		const headers: Record<string, string> = { 'Content-Type': 'application/json' }
 		if (apiKey !== undefined && apiKey !== '') headers['Authorization'] = `Bearer ${apiKey}`

@@ -23,9 +23,9 @@ describe('indexRoleMessages', () => {
 	test('reports per-message role, char counts, and tool-call count', () => {
 		const index = indexRoleMessages(fixtureHistory())
 		expect(index.length).toBe(6)
-		expect(index[0]).toEqual({ index: 0, role: 'system', contentChars: 17, reasoningChars: 0, toolCallCount: 0 })
-		expect(index[2]).toEqual({ index: 2, role: 'assistant', contentChars: 27, reasoningChars: 26, toolCallCount: 0 })
-		expect(index[4]).toEqual({ index: 4, role: 'assistant', contentChars: 12, reasoningChars: 50, toolCallCount: 1 })
+		expect(index[0]).toEqual({ index: 0, role: 'system', contentChars: 17, reasoningChars: 0, imageChars: 0, toolCallCount: 0 })
+		expect(index[2]).toEqual({ index: 2, role: 'assistant', contentChars: 27, reasoningChars: 26, imageChars: 0, toolCallCount: 0 })
+		expect(index[4]).toEqual({ index: 4, role: 'assistant', contentChars: 12, reasoningChars: 50, imageChars: 0, toolCallCount: 1 })
 	})
 })
 
@@ -141,5 +141,19 @@ describe('hashArguments', () => {
 		expect(hashArguments('{"path":"a.txt"}')).toBe(hashArguments('{"path":"a.txt"}'))
 		expect(hashArguments('{"path":"a.txt"}')).not.toBe(hashArguments('{"path":"b.txt"}'))
 		expect(hashArguments('')).toBe(hashArguments(''))
+	})
+})
+
+describe('indexRoleMessages — image accounting', () => {
+	test('reports image chars separately from content chars', () => {
+		const index = indexRoleMessages([
+			{
+				role: 'user',
+				content: 'x',
+				images: [{ reference: { sha256: 'a'.repeat(64), mimeType: 'image/png', width: 28, height: 28 } }],
+			},
+		])
+		expect(index[0]?.contentChars).toBe(1)
+		expect(index[0]?.imageChars).toBe(4)
 	})
 })

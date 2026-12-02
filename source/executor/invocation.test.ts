@@ -64,7 +64,7 @@ describe('invocation id builders and payloads', () => {
 	test('tool start/terminal and ask/answer payloads carry consistent ids', () => {
 		const invocation: ToolInvocation = { toolCall: toolCall('call-1'), questionId: 'call-1', callId: 'tool:call-1', parentCallId: 'role:main-0-1' }
 		expect(toolCallPayload(invocation, 'main')).toEqual({ role: 'main', tool: 'read_file', arguments: '{}', callId: 'tool:call-1', parentCallId: 'role:main-0-1' })
-		expect(toolResultPayload(invocation, 'main', { kind: 'success', data: 1 })).toEqual({ role: 'main', tool: 'read_file', kind: 'success', result: { kind: 'success', data: 1 }, callId: 'tool:call-1' })
+		expect(toolResultPayload(invocation, 'main', { kind: 'success', data: 1 })).toEqual({ role: 'main', tool: 'read_file', kind: 'success', result: { kind: 'success', data: 1 }, imageReferences: [], callId: 'tool:call-1' })
 		expect(askHumanPayload({ questionId: 'ask-1', callId: 'tool:ask-1', parentCallId: 'role:main-0-1', question: 'why?', parked: true })).toEqual({ id: 'ask-1', callId: 'tool:ask-1', parentCallId: 'role:main-0-1', question: 'why?', parked: true })
 		expect(humanAnswerPayload('ask-1', 'tool:ask-1', 'because')).toEqual({ id: 'ask-1', callId: 'tool:ask-1', answer: 'because' })
 		expect(interruptResolvedPayload('interrupt:abc', { action: 'continue' })).toEqual({ action: 'continue', callId: 'interrupt:abc' })

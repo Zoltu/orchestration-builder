@@ -1,6 +1,7 @@
 import { createToolError, isErrorKind } from '../errors.js'
 import type { RoleOutcome, Message, ResultCard, ToolResult } from '../types.js'
 import { stripReasoning } from '../context/index.js'
+import { imageCharEquivalent } from '../images/image-estimate.js'
 import { indexRoleMessages, readMessageWindow, searchRoleBlocks, MAX_SEARCH_MATCHES, RECENT_TOOL_CALLS_LIMIT, type InspectionField, type RecentToolCall } from '../role-inspection.js'
 import type { InterruptActionKind, RoleRegistry, RoleRegistryEntry } from '../role-registry.js'
 import { isObject } from '../validation.js'
@@ -162,6 +163,7 @@ interface ContextInfoMessage {
 	role: Message['role']
 	contentChars: number
 	reasoningChars: number
+	imageChars: number
 }
 
 function snapshotMessages(history: Message[]): ContextInfoMessage[] {
@@ -169,11 +171,14 @@ function snapshotMessages(history: Message[]): ContextInfoMessage[] {
 	for (let i = 0; i < history.length; i++) {
 		const m = history[i]
 		if (m === undefined) continue
+		let imageChars = 0
+		for (const image of m.images ?? []) imageChars += imageCharEquivalent(image.reference.width, image.reference.height)
 		out.push({
 			index: i,
 			role: m.role,
 			contentChars: m.content.length,
 			reasoningChars: m.reasoning === null || m.reasoning === undefined ? 0 : m.reasoning.length,
+			imageChars,
 		})
 	}
 	return out
@@ -186,7 +191,7 @@ function createContextInfo(context: BuiltInToolContext): ToolHandler {
 		const state = target.state
 		const contextWindow = context.contextWindow
 		const messages = snapshotMessages(state.history)
-		const totalContentChars = messages.reduce((sum, m) => sum + m.contentChars + m.reasoningChars, 0)
+		const totalContentChars = messages.reduce((sum, m) => sum + m.contentChars + m.reasoningChars + m.imageChars, 0)
 		const estimatedPromptTokens = Math.ceil(totalContentChars / 4)
 		const budgetRemaining = Math.max(0, contextWindow - estimatedPromptTokens)
 		return {
@@ -243,6 +248,7 @@ function estimateHistoryTokens(history: Message[]): number {
 	for (const m of history) {
 		chars += m.content.length
 		if (m.reasoning !== null && m.reasoning !== undefined) chars += m.reasoning.length
+		for (const image of m.images ?? []) chars += imageCharEquivalent(image.reference.width, image.reference.height)
 	}
 	return Math.ceil(chars / 4)
 }
@@ -337,7 +343,7 @@ function createEditContext(context: BuiltInToolContext): ToolHandler {
 		// The compaction guard (executor.maxCompactionAttempts) bounds the role doing the compacting, so the edited size lands on the caller's list even for a cross-role edit: the guard measures whether this role's edits keep shrinking something, whichever conversation they touched.
 		context.roleState.recentCompactionPromptTokens.push(estimatedTokens)
 		const messages = snapshotMessages(target.state.history)
-		const totalContentChars = messages.reduce((sum, m) => sum + m.contentChars + m.reasoningChars, 0)
+		const totalContentChars = messages.reduce((sum, m) => sum + m.contentChars + m.reasoningChars + m.imageChars, 0)
 		const currentPromptTokens = Math.ceil(totalContentChars / 4)
 		return {
 			kind: 'success',

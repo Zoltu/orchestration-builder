@@ -1,5 +1,6 @@
 import type { ProtectedPrefixLength } from '../state.js'
-import type { Message } from '../types.js'
+import type { ImageAttachment, Message } from '../types.js'
+import { imageCharEquivalent } from '../images/image-estimate.js'
 
 interface TruncatedOutput {
 	text: string
@@ -56,7 +57,14 @@ const DEFAULT_CHARS_PER_TOKEN = 4
 // Tool outputs surviving the drop pass are truncated to this many chars: big enough to keep the most recent turn usable, small enough that a few of them cannot refill the window.
 const COMPACTION_KEPT_TOOL_CHARS = 2000
 
-// The estimate counts reasoning chars because reasoning is replayed to the wire every turn (mapHistoryToResponsesInput emits a reasoning item for every assistant message that carries it) — ignoring it would under-count exactly the requests this compaction sizes.
+function imagesChars(images: readonly ImageAttachment[] | undefined): number {
+	if (images === undefined) return 0
+	let chars = 0
+	for (const image of images) chars += imageCharEquivalent(image.reference.width, image.reference.height)
+	return chars
+}
+
+// The estimate counts reasoning chars because reasoning is replayed to the wire every turn (mapHistoryToResponsesInput emits a reasoning item for every assistant message that carries it) — ignoring it would under-count exactly the requests this compaction sizes. An image has no text length on the wire, so its patch count is converted to the same char-equivalent unit.
 function messageChars(message: Message): number {
 	let chars = message.content.length
 	if (message.reasoning !== undefined && message.reasoning !== null) chars += message.reasoning.length
@@ -65,6 +73,7 @@ function messageChars(message: Message): number {
 			chars += call.function.name.length + call.function.arguments.length
 		}
 	}
+	chars += imagesChars(message.images)
 	return chars
 }
 

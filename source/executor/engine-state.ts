@@ -1,6 +1,7 @@
 import type { CheckpointRecorder, PendingInterlude, PendingInvocation } from './checkpoint.js'
 import type { ContextPressureTracker } from './context/index.js'
 import type { HumanBackend } from './human-backend.js'
+import type { ImageStore } from './images/index.js'
 import type { InterruptQueue } from './interrupts.js'
 import type { OperatorPauseQueue } from './operator-pause.js'
 import type { InvocationJournal } from './invocation.js'
@@ -55,6 +56,8 @@ export interface EngineDependencies {
 	// The run's invocation journal: all role, tool, ask, and interrupt lifecycle events are written through it so ids stay consistent and duplicate starts/terminals are ignored.
 	invocationJournal: InvocationJournal
 	humanBackend: HumanBackend
+	// The workspace-global content-addressed image bytes, shared across runs so a continuation can resolve a prior run's refs.
+	imageStore: ImageStore
 	roleRegistry: RoleRegistry
 	interruptQueue: InterruptQueue
 	// The run's operator-pause request channel: the engine consumes a request at the loop-top safe point and turns it into an operator_paused outcome.

@@ -303,3 +303,16 @@ describe('finish tool', () => {
 		expect(result).toEqual({ kind: 'success', data: { status: 'success', summary: 'all done' } })
 	})
 })
+
+describe('context tools — image accounting', () => {
+	test('context_info includes an image char-equivalent in currentPromptTokens', async () => {
+		const history: Message[] = [
+			{ role: 'system', content: 's' },
+			{ role: 'user', content: 'x', images: [{ reference: { sha256: 'a'.repeat(64), mimeType: 'image/png', width: 28, height: 28 } }] },
+		]
+		const roleState = createEmptyRoleState({ history })
+		const result = await dispatch(scopeWith({ roleState }), ['context_info', 'finish'], 'context_info', {})
+		if (result.kind !== 'success' || !isRecord(result.data)) throw new Error('expected context_info data')
+		expect(result.data['currentPromptTokens']).toBe(2)
+	})
+})

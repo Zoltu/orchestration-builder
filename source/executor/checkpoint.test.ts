@@ -119,6 +119,18 @@ describe('isRunCheckpoint', () => {
 		expect(isRunCheckpoint(copy)).toBe(true)
 	})
 
+	test('accepts persisted message image refs without reading any image store', () => {
+		const checkpoint = sampleCheckpoint()
+		const frame = defined(checkpoint.frames[0], 'root frame')
+		const userMessage = defined(frame.roleState.history[1], 'user message')
+		frame.roleState.history[1] = {
+			...userMessage,
+			images: [{ reference: { sha256: 'a'.repeat(64), mimeType: 'image/png', width: 10, height: 10 }, detail: 'auto' }],
+		}
+		const copy: unknown = JSON.parse(JSON.stringify(checkpoint))
+		expect(isRunCheckpoint(copy)).toBe(true)
+	})
+
 	test('accepts a persisted suspension only when its record is valid', () => {
 		const withSuspension = sampleCheckpoint()
 		withSuspension.suspension = { category: 'transient', resumePolicy: 'auto', message: 'Retry later.', suspendedAt: '2026-01-01T00:00:00.000Z', autoResumeAfter: '2026-01-01T00:00:05.000Z', resumeAttempts: 2 }

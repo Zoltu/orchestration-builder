@@ -10,6 +10,9 @@ import type { ReadPriorRootSnapshot, RootSnapshot, RootSnapshotStore } from './r
 import type { SubprocessRunner } from './subprocess.js'
 import type { GuildConfig, LlmCallResult, SuspensionCategory, ToolManifest, ToolResult } from './types.js'
 import type { RoleState } from './state.js'
+import type { ImageStore } from './images/index.js'
+import type { ImageReference } from './types.js'
+import { isImageReference } from './images/image-reference.js'
 import { createToolPlatform, type RunToolScope, type ToolPlatform } from './tools/index.js'
 
 export function defined<T>(value: T | undefined, label: string): T {
@@ -245,4 +248,42 @@ export function createNoopCheckpointRecorder(): CheckpointRecorder {
 
 export function createProviderFailure(category: SuspensionCategory = 'billing', overrides: Partial<Extract<LlmCallResult, { kind: 'provider_failure' }>> = {}): Extract<LlmCallResult, { kind: 'provider_failure' }> {
 	return { kind: 'provider_failure', category, message: 'The model provider failed', attempts: 1, partialOutput: false, ...overrides }
+}
+
+export interface FakeImageStore extends ImageStore {
+	seed(reference: ImageReference, dataUrl: string): void
+}
+
+export function createFakeImageStore(): FakeImageStore {
+	const images = new Map<string, string>()
+	const referencesByDataUrl = new Map<string, ImageReference>()
+	return {
+		put(dataUrl, mimeType) {
+			const reference = referencesByDataUrl.get(dataUrl)
+			if (reference === undefined) throw new Error('fake image store: no seeded image for this data URL')
+			if (reference.mimeType !== mimeType) throw new Error('fake image store: mime type mismatch')
+			images.set(reference.sha256, dataUrl)
+			return { sha256: reference.sha256, mimeType: reference.mimeType, width: reference.width, height: reference.height }
+		},
+		read(reference) {
+			const dataUrl = images.get(reference.sha256)
+			if (dataUrl === undefined) throw new Error(`fake image store: image ${reference.sha256} is unavailable`)
+			return dataUrl
+		},
+		has(reference) {
+			return isImageReference(reference) && images.has(reference.sha256)
+		},
+		verify(reference) {
+			if (!isImageReference(reference)) throw new Error('invalid image reference')
+			if (!images.has(reference.sha256)) throw new Error(`fake image store: image ${reference.sha256} is unavailable`)
+		},
+		validate(reference) {
+			if (!isImageReference(reference)) throw new Error('invalid image reference')
+		},
+		seed(reference, dataUrl) {
+			if (!isImageReference(reference)) throw new Error('invalid image reference')
+			images.set(reference.sha256, dataUrl)
+			referencesByDataUrl.set(dataUrl, reference)
+		},
+	}
 }

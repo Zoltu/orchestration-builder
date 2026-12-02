@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
-import type { Message } from '../types.js'
+import type { ImageAttachment, Message } from '../types.js'
 import { compactHistoryForContextBudget, stripReasoning, truncateToolOutput } from './context-policy.js'
+import { estimateImageTokens, imageCharEquivalent } from '../images/index.js'
 
 describe('truncateToolOutput', () => {
 	test('returns the text unchanged when under the limit', () => {
@@ -153,3 +154,52 @@ function definedMessage(messages: Message[], index: number): Message {
 	if (message === undefined) throw new Error(`expected a message at index ${index}`)
 	return message
 }
+
+describe('image token estimates', () => {
+	const image: ImageAttachment = {
+		reference: { sha256: 'a'.repeat(64), mimeType: 'image/png', width: 28, height: 28 },
+	}
+
+	test('uses the 28-pixel patch grid and converts tokens to a four-char equivalence', () => {
+		expect(estimateImageTokens(28, 28)).toBe(1)
+		expect(estimateImageTokens(29, 57)).toBe(2 * 3)
+		expect(imageCharEquivalent(56, 28)).toBe(8)
+	})
+
+	test('messageChars includes the image char-equivalent in the estimate', () => {
+		const history: Message[] = [
+			{ role: 'system', content: 'a' },
+			{ role: 'user', content: 'b', images: [image] },
+		]
+		const report = compactHistoryForContextBudget(history, { contextWindow: 1000, promptTokens: 0, targetFraction: 0.5, protectedPrefixLength: 2 })
+		// content chars 1 + 1, plus the 28x28 image's 4-char equivalent, at the default 4 chars per token.
+		expect(report.estimatedPromptTokens).toBe(2)
+	})
+
+	test('truncating a tool result preserves its images', () => {
+		const history: Message[] = [
+			{ role: 'system', content: 'sys' },
+			{ role: 'user', content: 'task' },
+			{ role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'read_file', arguments: '{}' } }] },
+			{ role: 'tool', content: 'x'.repeat(10000), tool_call_id: 'c1', images: [image] },
+		]
+		const report = compactHistoryForContextBudget(history, { contextWindow: 2000, promptTokens: 0, targetFraction: 0.5, protectedPrefixLength: 2 })
+		expect(report.truncatedToolMessages).toBeGreaterThan(0)
+		const toolMessage = report.history[report.history.length - 1]
+		if (toolMessage === undefined) throw new Error('expected the compacted tool message')
+		expect(toolMessage.content).toContain('[truncated:')
+		expect(toolMessage.images).toEqual([image])
+	})
+
+	test('dropping a whole block drops its images with it', () => {
+		const history: Message[] = [
+			{ role: 'system', content: 'sys' },
+			{ role: 'user', content: 'task' },
+			{ role: 'assistant', content: 'old '.repeat(1000), images: [image] },
+			{ role: 'assistant', content: 'recent' },
+		]
+		const report = compactHistoryForContextBudget(history, { contextWindow: 100, promptTokens: 0, targetFraction: 0.5, protectedPrefixLength: 2 })
+		expect(report.droppedMessages).toBeGreaterThan(0)
+		expect(report.history.some((message) => message.images !== undefined)).toBe(false)
+	})
+})

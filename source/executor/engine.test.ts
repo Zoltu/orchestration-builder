@@ -16,7 +16,7 @@ import type { AppendLog } from './persistence.ts'
 import { createRoleRegistry } from './role-registry.ts'
 import { isRunCheckpoint, type RunCheckpoint } from './checkpoint.ts'
 import { createInvocationJournal } from './invocation.ts'
-import { createEmptyRoleState, createFakeCheckpointRecorder, createFakeRoleSnapshotStore, createFakeRootSnapshots, createFixtureToolPlatform, createNoopCheckpointRecorder, createProviderFailure as providerFailure, recordingHumanBackend, stubHumanBackend, withTool, defined } from './test-fixtures.ts'
+import { createEmptyRoleState, createFakeCheckpointRecorder, createFakeImageStore, createFakeRoleSnapshotStore, createFakeRootSnapshots, createFixtureToolPlatform, createNoopCheckpointRecorder, createProviderFailure as providerFailure, recordingHumanBackend, stubHumanBackend, withTool, defined } from './test-fixtures.ts'
 import { createRunBaseTracker } from './base-state.ts'
 import { createRunParkTracker, type RunParkTracker } from './park-state.ts'
 import type { RoleSnapshotStore } from './role-snapshot.ts'
@@ -330,6 +330,7 @@ function makeDeps(llm: LlmCaller, registryCounter = 0): { deps: EngineDependenci
 		invocationJournal: createInvocationJournal(appendLog),
 		toolPlatform: createFixtureToolPlatform(),
 		humanBackend: stubHumanBackend,
+		imageStore: createFakeImageStore(),
 		roleRegistry,
 		interruptQueue: createInterruptQueue(),
 		operatorPauseQueue: createOperatorPauseQueue(),
@@ -1160,7 +1161,7 @@ describe('runRole — acceptance criteria', () => {
 				{ type: 'message', content: [{ type: 'output_text', text: 'done' }] },
 			])),
 		]
-		const caller = createLlmCaller(baseModel, undefined, { llmFetch: wire.llmFetch, sleep: () => Promise.resolve(), scheduleTimeout: () => () => undefined, random: () => 1, now: () => 0 })
+		const caller = createLlmCaller(baseModel, undefined, { llmFetch: wire.llmFetch, sleep: () => Promise.resolve(), scheduleTimeout: () => () => undefined, random: () => 1, now: () => 0, imageStore: createFakeImageStore() })
 		const { deps } = makeDeps(caller)
 		const depsWithEcho: EngineDependencies = { ...deps, toolPlatform: withExtraHandlers(deps.toolPlatform, { echo: echoHandler }) }
 
@@ -1209,7 +1210,7 @@ describe('runRole — acceptance criteria', () => {
 				{ type: 'message', content: [{ type: 'output_text', text: 'done' }] },
 			])),
 		]
-		const caller = createLlmCaller(baseModel, undefined, { llmFetch: wire.llmFetch, sleep: () => Promise.resolve(), scheduleTimeout: () => () => undefined, random: () => 1, now: () => 0 })
+		const caller = createLlmCaller(baseModel, undefined, { llmFetch: wire.llmFetch, sleep: () => Promise.resolve(), scheduleTimeout: () => () => undefined, random: () => 1, now: () => 0, imageStore: createFakeImageStore() })
 		const { deps } = makeDeps(caller)
 		const depsWithEcho: EngineDependencies = { ...deps, toolPlatform: withExtraHandlers(deps.toolPlatform, { echo: echoHandler }) }
 
@@ -3966,7 +3967,7 @@ describe('runRole — usage accounting and retry spend', () => {
 			streamOf([new TextEncoder().encode(`data: ${JSON.stringify({ type: 'response.completed', response: { status: 'completed', output: [], usage: { input_tokens: 100, output_tokens: 0 } } })}\n\n`)]),
 			streamOf(sseChunks([{ type: 'message', content: [{ type: 'output_text', text: 'done' }] }])),
 		]
-		const caller = createLlmCaller(baseModel, undefined, { llmFetch: wire.llmFetch, sleep: () => Promise.resolve(), scheduleTimeout: () => () => undefined, random: () => 1, now: () => 0 })
+		const caller = createLlmCaller(baseModel, undefined, { llmFetch: wire.llmFetch, sleep: () => Promise.resolve(), scheduleTimeout: () => () => undefined, random: () => 1, now: () => 0, imageStore: createFakeImageStore() })
 		const { deps, events } = makeDeps(caller)
 
 		const result = await runRoleCard(deps, { loadedGuild: guild, depth: 0, roleName: 'main', task: 'do it' })
@@ -4366,6 +4367,31 @@ describe('durable pending invocation reconciliation', () => {
 		const frame = defined(checkpoint.frames[0], 'restored frame')
 		const toolMessage = frame.roleState.history.find((message) => message.role === 'tool' && message.tool_call_id === 'e1')
 		expect(toolMessage?.content).toContain('not retained at standard logging')
+	})
+
+	test('under standard logging an existing terminal restores its message image refs from imageReferences', async () => {
+		const guild = buildPendingGuild(['echo', 'finish'])
+		const checkpoint = pendingCheckpoint(echoCall('e1'))
+		const reference = { sha256: 'c'.repeat(64), mimeType: 'image/png' as const, width: 20, height: 10 }
+		const dataUrl = 'data:image/png;base64,AAAA'
+		const llm = new FakeLlm()
+		llm.responses = [success([finishCall({ status: 'success', summary: 'done' })])]
+		const { deps, events } = makeDeps(llm)
+		const imageStore = createFakeImageStore()
+		imageStore.seed(reference, dataUrl)
+		events.push(startEvent('tool:e1', 'echo'), {
+			timestamp: 't2',
+			type: 'tool_result',
+			payload: { role: 'main', tool: 'echo', kind: 'success', callId: 'tool:e1', imageReferences: [{ reference, detail: 'high' }] },
+		})
+		const depsWithEcho: EngineDependencies = { ...deps, imageStore, toolPlatform: withExtraHandlers(deps.toolPlatform, { echo: echoHandler }) }
+
+		await resumeRoleStackCard(runRole, depsWithEcho, guild, checkpoint)
+
+		const frame = defined(checkpoint.frames[0], 'restored frame')
+		const toolMessage = frame.roleState.history.find((message) => message.role === 'tool' && message.tool_call_id === 'e1')
+		expect(toolMessage?.content).toContain('not retained at standard logging')
+		expect(toolMessage?.images).toEqual([{ reference, detail: 'high' }])
 	})
 
 	test('a pending ask with a durable human_answer restores the pair without re-asking or duplicating the terminal', async () => {
@@ -5128,7 +5154,7 @@ describe('runRole — provider failure suspensions', () => {
 		const guild = buildGuild({ main: { systemPrompt: 'p', tools: ['finish'] } }, 'main')
 		const wire = new FakeWire()
 		wire.responses = [{ kind: 'http_error', status: 402, errorBody: '{"error":"Insufficient credit"}', headers: {} }]
-		const caller = createLlmCaller(baseModel, undefined, { llmFetch: wire.llmFetch, sleep: () => Promise.resolve(), scheduleTimeout: () => () => undefined, random: () => 1, now: () => 0 })
+		const caller = createLlmCaller(baseModel, undefined, { llmFetch: wire.llmFetch, sleep: () => Promise.resolve(), scheduleTimeout: () => () => undefined, random: () => 1, now: () => 0, imageStore: createFakeImageStore() })
 		const { deps, events } = makeDeps(caller)
 
 		const outcome = await runRole(deps, { loadedGuild: guild, depth: 0, roleName: 'main', task: 'do it' })
@@ -5557,4 +5583,200 @@ describe('runRole — provider failure suspensions', () => {
 		expect(notice).toBeGreaterThan(handlerStart)
 	})
 
+})
+
+describe('runRole — image attachments', () => {
+	const reference = { sha256: 'a'.repeat(64), mimeType: 'image/png' as const, width: 100, height: 50 }
+	const captured = { reference, dataUrl: 'data:image/png;base64,AAAA', detail: 'high' as const }
+	const echoManifest: ToolManifest = {
+		name: 'echo',
+		description: 'Echoes its arguments.',
+		parameters: { type: 'object', properties: {} },
+	}
+
+	function echoGuild(): LoadedGuild {
+		return withTool(buildGuild({ main: { systemPrompt: 'p', tools: ['echo', 'finish'] } }, 'main'), echoManifest)
+	}
+
+	test('a successful tool result with images attaches refs to the tool message and the logs reference the bytes', async () => {
+		const shell: ToolCall = { id: 'e1', type: 'function', function: { name: 'echo', arguments: '{}' } }
+		const llm = new FakeLlm()
+		llm.responses = [success([shell]), success([finishCall({ status: 'success', summary: 'done' })])]
+		const { deps, events } = makeDeps(llm)
+		const imageStore = createFakeImageStore()
+		imageStore.seed(reference, captured.dataUrl)
+		const depsWithEcho: EngineDependencies = {
+			...deps,
+			imageStore,
+			toolPlatform: withExtraHandlers(deps.toolPlatform, {
+				echo: () => ({ kind: 'success', data: { seen: true }, images: [captured] }),
+			}),
+		}
+
+		await runRoleCard(depsWithEcho, { loadedGuild: echoGuild(), depth: 0, roleName: 'main', task: 'do it' })
+
+		const toolMessage = defined(llm.calls[1], 'second request').messages.find((message) => message.role === 'tool')
+		if (toolMessage === undefined) throw new Error('expected the tool message in the second request')
+		expect(toolMessage.images).toEqual([{ reference, detail: 'high' }])
+		expect(toolMessage.content).not.toContain('data:image')
+
+		const toolResultEvent = defined(events.find((event) => event.type === 'tool_result' && payloadField(event, 'tool') === 'echo'), 'echo tool_result event')
+		expect(payloadField(toolResultEvent, 'imageReferences')).toEqual([{ reference, detail: 'high' }])
+		expect(payloadField(toolResultEvent, 'result')).toEqual({ kind: 'success', data: { seen: true }, images: [captured] })
+
+		const llmCalls = events.filter((event) => event.type === 'llm_call')
+		const secondCall = defined(llmCalls[1], 'second llm_call')
+		expect(payloadField(secondCall, 'imageReferences')).toEqual([{ reference, detail: 'high' }])
+		const sent = payloadField(secondCall, 'sent')
+		if (!Array.isArray(sent)) throw new Error('expected the shaped sent message list')
+		const shapedToolMessage = sent.find((entry) => isRecord(entry) && entry['role'] === 'tool')
+		if (!isRecord(shapedToolMessage)) throw new Error('expected the shaped tool message')
+		expect(shapedToolMessage['images']).toEqual([{ reference, detail: 'high' }])
+	})
+
+	test('derives and verifies the normalized reference through the store before logging', async () => {
+		const shell: ToolCall = { id: 'e1', type: 'function', function: { name: 'echo', arguments: '{}' } }
+		const llm = new FakeLlm()
+		llm.responses = [success([shell]), success([finishCall({ status: 'success', summary: 'done' })])]
+		const { deps, events } = makeDeps(llm)
+		const baseStore = createFakeImageStore()
+		baseStore.seed(reference, captured.dataUrl)
+		let puts = 0
+		const imageStore = {
+			...baseStore,
+			put(dataUrl: string, mimeType: string) {
+				puts += 1
+				return baseStore.put(dataUrl, mimeType)
+			},
+		}
+		const depsWithEcho: EngineDependencies = {
+			...deps,
+			imageStore,
+			toolPlatform: withExtraHandlers(deps.toolPlatform, {
+				echo: () => ({ kind: 'success', data: { seen: true }, images: [captured] }),
+			}),
+		}
+
+		await runRoleCard(depsWithEcho, { loadedGuild: echoGuild(), depth: 0, roleName: 'main', task: 'do it' })
+
+		expect(puts).toBe(1)
+		const toolResultEvent = defined(events.find((event) => event.type === 'tool_result' && payloadField(event, 'tool') === 'echo'), 'echo tool_result event')
+		expect(payloadField(toolResultEvent, 'result')).toEqual({ kind: 'success', data: { seen: true }, images: [captured] })
+	})
+
+	test('a supplied reference that disagrees with the bytes rejects before any tool_result is logged', async () => {
+		const shell: ToolCall = { id: 'e1', type: 'function', function: { name: 'echo', arguments: '{}' } }
+		const llm = new FakeLlm()
+		llm.responses = [success([shell])]
+		const { deps, events } = makeDeps(llm)
+		const imageStore = createFakeImageStore()
+		imageStore.seed(reference, captured.dataUrl)
+		const mismatched = { reference: { ...reference, sha256: 'f'.repeat(64) }, dataUrl: captured.dataUrl, detail: 'high' as const }
+		const depsWithEcho: EngineDependencies = {
+			...deps,
+			imageStore,
+			toolPlatform: withExtraHandlers(deps.toolPlatform, {
+				echo: () => ({ kind: 'success', data: { seen: true }, images: [mismatched] }),
+			}),
+		}
+
+		await expect(runRoleCard(depsWithEcho, { loadedGuild: echoGuild(), depth: 0, roleName: 'main', task: 'do it' })).rejects.toThrow('does not match its captured bytes')
+		expect(events.some((event) => event.type === 'tool_result')).toBe(false)
+	})
+
+	test('a tool result above the per-message image cap rejects before any tool_result is logged', async () => {
+		const shell: ToolCall = { id: 'e1', type: 'function', function: { name: 'echo', arguments: '{}' } }
+		const llm = new FakeLlm()
+		llm.responses = [success([shell])]
+		const { deps, events } = makeDeps(llm)
+		const imageStore = createFakeImageStore()
+		imageStore.seed(reference, captured.dataUrl)
+		const images = Array.from({ length: 21 }, () => captured)
+		const depsWithEcho: EngineDependencies = {
+			...deps,
+			imageStore,
+			toolPlatform: withExtraHandlers(deps.toolPlatform, {
+				echo: () => ({ kind: 'success', data: { seen: true }, images }),
+			}),
+		}
+
+		await expect(runRoleCard(depsWithEcho, { loadedGuild: echoGuild(), depth: 0, roleName: 'main', task: 'do it' })).rejects.toThrow('more than 20 images')
+		expect(events.some((event) => event.type === 'tool_result')).toBe(false)
+	})
+
+	test('a store verify failure rejects the append before any tool_result is logged', async () => {
+		const shell: ToolCall = { id: 'e1', type: 'function', function: { name: 'echo', arguments: '{}' } }
+		const llm = new FakeLlm()
+		llm.responses = [success([shell])]
+		const { deps, events } = makeDeps(llm)
+		const baseStore = createFakeImageStore()
+		baseStore.seed(reference, captured.dataUrl)
+		const imageStore = {
+			...baseStore,
+			verify() {
+				throw new Error('image integrity check failed')
+			},
+		}
+		const depsWithEcho: EngineDependencies = {
+			...deps,
+			imageStore,
+			toolPlatform: withExtraHandlers(deps.toolPlatform, {
+				echo: () => ({ kind: 'success', data: { seen: true }, images: [captured] }),
+			}),
+		}
+		await expect(runRoleCard(depsWithEcho, { loadedGuild: echoGuild(), depth: 0, roleName: 'main', task: 'do it' })).rejects.toThrow('image integrity check failed')
+		expect(events.some((event) => event.type === 'tool_result')).toBe(false)
+	})
+
+	test('a malformed captured image rejects before any tool_result is logged', async () => {
+		const shell: ToolCall = { id: 'e1', type: 'function', function: { name: 'echo', arguments: '{}' } }
+		const llm = new FakeLlm()
+		llm.responses = [success([shell])]
+		const { deps, events } = makeDeps(llm)
+		const malformed = { reference: { ...reference, sha256: 'abc' }, dataUrl: captured.dataUrl, detail: 'high' as const }
+		const depsWithEcho: EngineDependencies = {
+			...deps,
+			toolPlatform: withExtraHandlers(deps.toolPlatform, {
+				echo: () => ({ kind: 'success', data: { seen: true }, images: [malformed] }),
+			}),
+		}
+		await expect(runRoleCard(depsWithEcho, { loadedGuild: echoGuild(), depth: 0, roleName: 'main', task: 'do it' })).rejects.toThrow('malformed captured image')
+		expect(events.some((event) => event.type === 'tool_result')).toBe(false)
+	})
+})
+
+describe('runRole — full wire capture', () => {
+	test('llm_call.wireSent carries the exact base64 request body the model received', async () => {
+		const reference = { sha256: 'b'.repeat(64), mimeType: 'image/png' as const, width: 80, height: 40 }
+		const dataUrl = 'data:image/png;base64,V0lSRQ=='
+		const captured = { reference, dataUrl }
+		const echoManifest: ToolManifest = { name: 'echo', description: 'Echo.', parameters: { type: 'object', properties: {} } }
+		const guild = withTool(buildGuild({ main: { systemPrompt: 'p', tools: ['echo', 'finish'] } }, 'main'), echoManifest)
+		const wire = new FakeWire()
+		wire.responses = [
+			streamOf(sseChunks([{ type: 'function_call', call_id: 'e1', name: 'echo', arguments: '{}' }])),
+			streamOf(sseChunks([{ type: 'function_call', call_id: 'f1', name: 'finish', arguments: JSON.stringify({ status: 'success', summary: 'done' }) }])),
+		]
+		const imageStore = createFakeImageStore()
+		imageStore.seed(reference, dataUrl)
+		const caller = createLlmCaller(baseModel, undefined, { llmFetch: wire.llmFetch, sleep: () => Promise.resolve(), scheduleTimeout: () => () => undefined, random: () => 1, now: () => 0, imageStore })
+		const { deps, events } = makeDeps(new FakeLlm())
+		const depsWithEcho: EngineDependencies = {
+			...deps,
+			llmCaller: caller,
+			imageStore,
+			toolPlatform: withExtraHandlers(deps.toolPlatform, {
+				echo: () => ({ kind: 'success', data: { seen: true }, images: [captured] }),
+			}),
+		}
+
+		await runRoleCard(depsWithEcho, { loadedGuild: guild, depth: 0, roleName: 'main', task: 'do it' })
+
+		const llmCalls = events.filter((event) => event.type === 'llm_call')
+		const secondCall = defined(llmCalls[1], 'second llm_call')
+		const wireSent = payloadField(secondCall, 'wireSent')
+		if (!isRecord(wireSent)) throw new Error('expected wireSent to be captured')
+		expect(JSON.stringify(wireSent)).toContain(dataUrl)
+		expect(payloadField(secondCall, 'imageReferences')).toEqual([{ reference }])
+	})
 })

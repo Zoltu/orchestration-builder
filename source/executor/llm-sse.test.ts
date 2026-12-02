@@ -1,6 +1,10 @@
 import { describe, expect, test } from 'bun:test'
-import { beginsModelOutput, createResponsesStreamAccumulator, createSseLineAssembler, mapHistoryToResponsesInput, mapTerminalResponseToCallResult, mapToolManifestsToResponsesTools, OversizedSseLineError, parseSseDataPayload, SSE_MAX_LINE_CHARS, streamDeltaOf, type ResponsesStreamSnapshot } from './llm-sse.ts'
+import { beginsModelOutput, createResponsesStreamAccumulator, createSseLineAssembler, mapHistoryToResponsesInput as mapHistoryWithResolver, mapTerminalResponseToCallResult, mapToolManifestsToResponsesTools, OversizedSseLineError, parseSseDataPayload, SSE_MAX_LINE_CHARS, streamDeltaOf, type ResponsesStreamSnapshot } from './llm-sse.ts'
 import type { Message, ToolManifest } from './types.js'
+
+function mapHistoryToResponsesInput(messages: Message[]) {
+	return mapHistoryWithResolver(messages, () => 'data:image/png;base64,AAAA')
+}
 
 function itemUnder(snapshot: ResponsesStreamSnapshot, key: string) {
 	const item = snapshot.items.get(key)
@@ -637,5 +641,99 @@ describe('mapTerminalResponseToCallResult', () => {
 			{ id: 'call_0', type: 'function', function: { name: 'no_id_tool', arguments: '{"path":"b.ts"}' } },
 		])
 		expect(result.finishReason).toBe('tool_calls')
+	})
+})
+
+describe('mapHistoryToResponsesInput — images', () => {
+	const reference = { sha256: 'a'.repeat(64), mimeType: 'image/png' as const, width: 10, height: 20 }
+	const image = { reference }
+	const resolved = 'data:image/png;base64,RESOLVED'
+	const resolver = () => resolved
+
+	test('a user message carries input_text followed by input_image parts resolved at send time', () => {
+		const mapped = mapHistoryWithResolver([{ role: 'user', content: 'look at this', images: [image, { ...image, detail: 'high' }] }], resolver)
+		expect(mapped.input).toEqual([
+			{
+				role: 'user',
+				content: [
+					{ type: 'input_text', text: 'look at this' },
+					{ type: 'input_image', image_url: resolved, detail: 'auto' },
+					{ type: 'input_image', image_url: resolved, detail: 'high' },
+				],
+			},
+		])
+	})
+
+	test('a tool message with images emits an output content array', () => {
+		const mapped = mapHistoryWithResolver([{ role: 'tool', content: 'the screenshot', tool_call_id: 'call-1', images: [image] }], resolver)
+		expect(mapped.input).toEqual([
+			{
+				type: 'function_call_output',
+				call_id: 'call-1',
+				output: [
+					{ type: 'input_text', text: 'the screenshot' },
+					{ type: 'input_image', image_url: resolved, detail: 'auto' },
+				],
+			},
+		])
+	})
+
+	test('a tool message without images keeps the exact string output shape', () => {
+		const mapped = mapHistoryWithResolver([{ role: 'tool', content: 'plain result', tool_call_id: 'call-1' }], resolver)
+		expect(mapped.input).toEqual([{ type: 'function_call_output', call_id: 'call-1', output: 'plain result' }])
+	})
+
+	test('an empty tool image list also keeps the string output shape', () => {
+		const mapped = mapHistoryWithResolver([{ role: 'tool', content: 'plain result', tool_call_id: 'call-1', images: [] }], resolver)
+		expect(mapped.input).toEqual([{ type: 'function_call_output', call_id: 'call-1', output: 'plain result' }])
+	})
+
+	test('an unresolvable reference fails fast for user and tool messages', () => {
+		const emptyResolver = () => ''
+		expect(() => mapHistoryWithResolver([{ role: 'user', content: 'x', images: [image] }], emptyResolver)).toThrow('no resolvable data URL')
+		expect(() => mapHistoryWithResolver([{ role: 'tool', content: 'x', tool_call_id: 'call-1', images: [image] }], emptyResolver)).toThrow('no resolvable data URL')
+		expect(() => mapHistoryWithResolver([{ role: 'user', content: 'x', images: [image] }], () => { throw new Error('missing image') })).toThrow('missing image')
+	})
+
+	test('system and assistant messages carrying images fail fast', () => {
+		expect(() => mapHistoryWithResolver([{ role: 'system', content: 's', images: [image] }], resolver)).toThrow('supported only on user and tool')
+		expect(() => mapHistoryWithResolver([{ role: 'assistant', content: 'a', images: [image] }], resolver)).toThrow('supported only on user and tool')
+	})
+})
+
+describe('mapHistoryToResponsesInput — cross-run continuity', () => {
+	test('the same injected global resolver resolves a prior run ref in a continuation', () => {
+		const reference = { sha256: 'd'.repeat(64), mimeType: 'image/png' as const, width: 4, height: 4 }
+		const resolved = 'data:image/png;base64,CONTINUED'
+		const globalImages = new Map([[reference.sha256, resolved]])
+		const resolveFromGlobalStore = (candidate: { sha256: string }): string => {
+			const dataUrl = globalImages.get(candidate.sha256)
+			if (dataUrl === undefined) throw new Error('missing image')
+			return dataUrl
+		}
+		const priorRun = mapHistoryWithResolver([{ role: 'user', content: 'prior task', images: [{ reference }] }], resolveFromGlobalStore)
+		const continuation = mapHistoryWithResolver([
+			{ role: 'user', content: 'prior task', images: [{ reference }] },
+			{ role: 'assistant', content: 'prior answer' },
+			{ role: 'user', content: 'new task' },
+		], resolveFromGlobalStore)
+		expect(continuation.input[0]).toEqual(priorRun.input[0])
+	})
+})
+
+describe('mapHistoryToResponsesInput — image volume caps', () => {
+	const reference = { sha256: 'e'.repeat(64), mimeType: 'image/png' as const, width: 4, height: 4 }
+	const image = { reference }
+	const resolver = () => 'data:image/png;base64,AAAA'
+
+	test('rejects a message above the per-message image cap', () => {
+		const images = Array.from({ length: 21 }, () => image)
+		expect(() => mapHistoryWithResolver([{ role: 'user', content: 'x', images }], resolver)).toThrow('20-image limit')
+		expect(() => mapHistoryWithResolver([{ role: 'user', content: 'x', images: Array.from({ length: 20 }, () => image) }], resolver)).not.toThrow()
+	})
+
+	test('rejects a request above the per-request total image cap', () => {
+		const messages: Message[] = Array.from({ length: 6 }, () => ({ role: 'user', content: 'x', images: Array.from({ length: 20 }, () => image) }))
+		expect(() => mapHistoryWithResolver(messages, resolver)).toThrow('100-image limit')
 	})
 })

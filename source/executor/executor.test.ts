@@ -13,7 +13,7 @@ import { isEscalationDue } from './suspension.ts'
 import type { LlmCallResult, LlmCaller, LlmRequest } from './llm.ts'
 import type { LoadedGuild } from './loader.ts'
 import type { AppendLog, DeleteCheckpoint, RunDirectory, WriteCheckpoint, WriteMeta } from './persistence.ts'
-import { createFakeRoleSnapshotStore, createFakeRootSnapshots, createFixtureToolPlatform, createProviderFailure as providerFailure, stubHumanBackend, recordingHumanBackend, defined, makeScriptedRunner } from './test-fixtures.ts'
+import { createFakeImageStore, createFakeRoleSnapshotStore, createFakeRootSnapshots, createFixtureToolPlatform, createProviderFailure as providerFailure, stubHumanBackend, recordingHumanBackend, defined, makeScriptedRunner } from './test-fixtures.ts'
 
 function success(toolCalls: ToolCall[], opts: { content?: string } = {}): LlmCallResult {
 	return {
@@ -181,6 +181,7 @@ function makeDeps(llm: FakeLlm, persistence: FakePersistenceFns, loadedGuild: Lo
 		deleteCheckpoint: persistence.deleteCheckpoint,
 		toolPlatform: createFixtureToolPlatform(),
 		humanBackend: stubHumanBackend,
+		imageStore: createFakeImageStore(),
 		loadedGuild,
 		interruptQueue: createInterruptQueue(),
 		operatorPauseQueue: createOperatorPauseQueue(),

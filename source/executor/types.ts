@@ -119,12 +119,38 @@ export interface ToolParameter {
 
 export type MessageRole = 'system' | 'user' | 'assistant' | 'tool'
 
+export type ImageDetail = 'auto' | 'low' | 'high' | 'original'
+
+export interface ImageReference {
+	sha256: string
+	mimeType: string
+	width: number
+	height: number
+}
+
+export interface ImageAttachment {
+	reference: ImageReference
+	detail?: ImageDetail
+}
+
+export interface CapturedImage {
+	reference: ImageReference
+	dataUrl: string
+	detail?: ImageDetail
+}
+
+export interface LoggedImageReference {
+	reference: ImageReference
+	detail?: ImageDetail
+}
+
 export interface Message {
 	role: MessageRole
 	content: string
 	reasoning?: string | null
 	tool_call_id?: string
 	tool_calls?: ToolCall[]
+	images?: ImageAttachment[]
 }
 
 export interface ToolCall {
@@ -145,6 +171,8 @@ export interface LlmRequest {
 	// Fired once per turn when the model starts producing output — the first reasoning, content, or function-call-arguments delta — even when that attempt later fails and retries.
 	// Distinct from onDelta, which excludes function-call arguments and fires for every text delta; a consumer uses this to mark the caller as having resumed work at the first output byte.
 	onOutputStart?: () => void
+	// Receives the exact final request body once, before the first send, so full-level logging can retain the wire payload (including resolved image data URLs) as sent.
+	onRequest?: (body: Record<string, unknown>) => void
 }
 
 // One streamed turn-text delta. `reset` is set only on the synthetic empty-content delta that precedes an attempt's first delta, marking that the client's whole accumulation — reasoning and content, not just the named field — must be cleared before appending.
@@ -241,7 +269,7 @@ export type ErrorKind =
 	| 'permission_denied'
 
 export type ToolResult =
-	| { kind: 'success'; data?: unknown }
+	| { kind: 'success'; data?: unknown; images?: CapturedImage[] }
 	| { kind: ErrorKind; message?: string; details?: unknown }
 
 // The outcome of a role invocation: an ordinary result card, or the run-level suspension a provider failure raises. A suspension is not a card and must never be appended to a parent's history. The role boundary tags its ordinary outcome 'card' because the payload is a ResultCard; the tool boundary tags its ordinary outcome 'result' because the payload is a ToolResult. Both share the 'suspended' tag so the suspension channel is unmistakable at either boundary.

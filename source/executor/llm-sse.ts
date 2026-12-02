@@ -1,4 +1,5 @@
-import type { LlmCallResult, LlmUsage, Message, ToolCall, ToolManifest } from './types.js'
+import type { ImageAttachment, ImageReference, LlmCallResult, LlmUsage, Message, ToolCall, ToolManifest } from './types.js'
+import { MAX_IMAGES_PER_MESSAGE, MAX_IMAGES_PER_REQUEST } from './images/image-reference.js'
 import { asRecord, isObject, safeJsonParse } from './validation.js'
 
 export const SSE_MAX_LINE_CHARS = 16 * 1024 * 1024
@@ -234,21 +235,41 @@ interface MappedResponsesHistory {
 	input: unknown[]
 }
 
+type ResolveImageDataUrl = (reference: ImageReference) => string
+
+function mapImageToResponsesPart(image: ImageAttachment, resolveImageDataUrl: ResolveImageDataUrl): { type: 'input_image'; image_url: string; detail: NonNullable<ImageAttachment['detail']> } {
+	const dataUrl = resolveImageDataUrl(image.reference)
+	if (typeof dataUrl !== 'string' || dataUrl === '') throw new Error(`image ${image.reference.sha256} has no resolvable data URL`)
+	return { type: 'input_image', image_url: dataUrl, detail: image.detail ?? 'auto' }
+}
+
+function assertNoImagesOnMessage(message: Message, index: number): void {
+	if (message.images === undefined || message.images.length === 0) return
+	throw new Error(`${message.role} message at index ${index} carries images, which are supported only on user and tool messages`)
+}
+
 // The engine guarantees exactly one leading system message, so a system message anywhere else is a bug to fail on, not a shape to bend the wire format around. Reasoning is replayed every turn as a reasoning input item placed before that turn's message and function_call items (OpenAI's documented replay pattern) — a message whose reasoning is absent, null, or empty (e.g. cleared by the guild's edit_context strip_reasoning op, or a non-reasoning turn) emits no reasoning item. The item carries no id (ids are ephemeral on the target stacks) and no summary. History stays append-only between compaction events — the context manager's agent-decided `edit_context` rewrites are themselves compaction events — to preserve the server's prompt-cache prefix (see docs/reference.md "Compaction and the prompt cache").
-export function mapHistoryToResponsesInput(messages: Message[]): MappedResponsesHistory {
+export function mapHistoryToResponsesInput(messages: Message[], resolveImageDataUrl: ResolveImageDataUrl): MappedResponsesHistory {
 	let instructions: string | undefined
 	const input: unknown[] = []
+	let totalImages = 0
 	for (const [index, message] of messages.entries()) {
+		const imageCount = message.images?.length ?? 0
+		if (imageCount > MAX_IMAGES_PER_MESSAGE) throw new Error(`message at index ${index} exceeds the ${MAX_IMAGES_PER_MESSAGE}-image limit`)
+		totalImages += imageCount
+		if (totalImages > MAX_IMAGES_PER_REQUEST) throw new Error(`request exceeds the ${MAX_IMAGES_PER_REQUEST}-image limit`)
 		if (message.role === 'system') {
 			if (index !== 0) throw new Error(`system message at index ${index} is not first; the engine guarantees exactly one leading system message`)
+			assertNoImagesOnMessage(message, index)
 			instructions = message.content
 			continue
 		}
 		if (message.role === 'user') {
-			input.push({ role: 'user', content: [{ type: 'input_text', text: message.content }] })
+			input.push({ role: 'user', content: [{ type: 'input_text', text: message.content }, ...(message.images ?? []).map((image) => mapImageToResponsesPart(image, resolveImageDataUrl))] })
 			continue
 		}
 		if (message.role === 'assistant') {
+			assertNoImagesOnMessage(message, index)
 			if (typeof message.reasoning === 'string' && message.reasoning !== '') {
 				input.push({ type: 'reasoning', content: [{ type: 'reasoning_text', text: message.reasoning }] })
 			}
@@ -260,7 +281,10 @@ export function mapHistoryToResponsesInput(messages: Message[]): MappedResponses
 			continue
 		}
 		if (message.tool_call_id === undefined) throw new Error(`tool message at index ${index} is missing tool_call_id`)
-		input.push({ type: 'function_call_output', call_id: message.tool_call_id, output: message.content })
+		const output = message.images !== undefined && message.images.length > 0
+			? [{ type: 'input_text', text: message.content }, ...message.images.map((image) => mapImageToResponsesPart(image, resolveImageDataUrl))]
+			: message.content
+		input.push({ type: 'function_call_output', call_id: message.tool_call_id, output })
 	}
 	return { instructions, input }
 }

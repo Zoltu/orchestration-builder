@@ -204,3 +204,17 @@ export type {
 } from './persistence.js'
 
 export type { DeploymentConfig, DeploymentFileConfig, LoggingConfig, ModelConfig, ResolvedModelConfig, RunContinuation, RunOptions, RunMeta, ResultCard, EffortLevel, InvolvementLevel, OperatorPauseRecord, SuspensionRecord } from './types.js'
+
+// The workspace-global image store and its pure helpers. The store is shared across runs so continuation refs always resolve.
+export {
+	createImageStore,
+	imageStoreDirectoryForRunsBase,
+	estimateImageTokens,
+	imageCharEquivalent,
+	uniqueImageReferences,
+	isImageReference,
+	MAX_IMAGES_PER_MESSAGE,
+	MAX_IMAGES_PER_REQUEST,
+	type ImageStore,
+} from './images/index.js'
+export type { CapturedImage, ImageAttachment, ImageDetail, ImageReference, LoggedImageReference } from './types.js'

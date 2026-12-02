@@ -168,7 +168,7 @@ describe('inspection tools', () => {
 		expect(result.kind).toBe('success')
 		const data = toolData(result, isMessageIndexData)
 		expect(data.messages.length).toBe(4)
-		expect(data.messages[2]).toEqual({ index: 2, role: 'assistant', contentChars: 13, reasoningChars: 25, toolCallCount: 0 })
+		expect(data.messages[2]).toEqual({ index: 2, role: 'assistant', contentChars: 13, reasoningChars: 25, imageChars: 0, toolCallCount: 0 })
 	})
 
 	test('read_message_window returns a bounded slice with the target instance id and rejects bad arguments', async () => {

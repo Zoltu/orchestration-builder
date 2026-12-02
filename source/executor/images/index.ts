@@ -1,0 +1,36 @@
+export {
+	IMAGE_MIME_TYPES,
+	MAX_IMAGE_DIMENSION,
+	MAX_IMAGE_PIXELS,
+	MAX_IMAGE_DATA_URL_CHARS,
+	MAX_IMAGE_DECODED_BYTES,
+	MAX_IMAGE_ENCODED_BYTES,
+	MAX_IMAGES_PER_MESSAGE,
+	MAX_IMAGES_PER_REQUEST,
+	IMAGE_DETAILS,
+	type KnownImageMimeType,
+	isKnownImageMimeType,
+	isImageDetail,
+	imageExtensionForMimeType,
+	dimensionsWithinLimits,
+	assertDimensionsWithinLimits,
+	isImageReference,
+} from './image-reference.js'
+export { estimateImageTokens, imageCharEquivalent } from './image-estimate.js'
+export { uniqueImageReferences, type ImageReferenceCarrier } from './image-references.js'
+export {
+	createImageStore,
+	imageStoreDirectoryForRunsBase,
+	dataUrlLengthWithinLimit,
+	parseDataUrl,
+	parseImageDataUrl,
+	toDataUrl,
+	readImageDimensions,
+	assertPathWithinDirectory,
+	imagePathForReference,
+	verifyImageBytes,
+	type ImageStore,
+	type ImageStoreConfig,
+	type ParsedDataUrl,
+	type ParsedImageDataUrl,
+} from './image-store.js'

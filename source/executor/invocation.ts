@@ -1,6 +1,7 @@
 import type { AppendLog } from './persistence.js'
 import type { LogEvent, Message, ResultCard, ToolCall, ToolResult } from './types.js'
 import { isObject } from './validation.js'
+import { uniqueImageReferences } from './images/image-references.js'
 
 const ROLE_CALL_PREFIX = 'role:'
 const TOOL_CALL_PREFIX = 'tool:'
@@ -123,11 +124,13 @@ export function toolCallPayload(invocation: ToolInvocation, roleName: string): R
 }
 
 export function toolResultPayload(invocation: ToolInvocation, roleName: string, result: ToolResult): Record<string, unknown> {
+	const imageReferences = result.kind === 'success' && result.images !== undefined ? uniqueImageReferences(result.images) : []
 	return {
 		role: roleName,
 		tool: invocation.toolCall.function.name,
 		kind: result.kind,
 		result,
+		imageReferences,
 		callId: invocation.callId,
 	}
 }

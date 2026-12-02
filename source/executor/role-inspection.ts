@@ -1,4 +1,5 @@
 import type { Message } from './types.js'
+import { imageCharEquivalent } from './images/image-estimate.js'
 
 // The pure logic behind the agent-activity inspection tools: bounded, windowed, searchable access to a target role's history. Nothing here ever returns a full message's content or reasoning — a handler (e.g. the loop detector) investigates incrementally: index to see the shape, search to find candidates, window-read to confirm. This keeps a 256k-token conversation out of the handler's own context window.
 
@@ -7,6 +8,7 @@ export interface RoleMessageIndexEntry {
 	role: Message['role']
 	contentChars: number
 	reasoningChars: number
+	imageChars: number
 	toolCallCount: number
 }
 
@@ -15,11 +17,14 @@ export function indexRoleMessages(history: Message[]): RoleMessageIndexEntry[] {
 	for (let i = 0; i < history.length; i++) {
 		const message = history[i]
 		if (message === undefined) continue
+		let imageChars = 0
+		for (const image of message.images ?? []) imageChars += imageCharEquivalent(image.reference.width, image.reference.height)
 		out.push({
 			index: i,
 			role: message.role,
 			contentChars: message.content.length,
 			reasoningChars: message.reasoning === null || message.reasoning === undefined ? 0 : message.reasoning.length,
+			imageChars,
 			toolCallCount: message.tool_calls?.length ?? 0,
 		})
 	}

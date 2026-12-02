@@ -1,6 +1,7 @@
 import { createResultCard, createToolError, isErrorKind } from './errors.js'
-import type { DiscardedRetrySpend, LlmUsage, LlmUsagePayload, LogEvent, Message, ResultCard, RoleDefinition, RoleOutcome, SuspensionRecord, ToolCall, ToolManifest, ToolResult } from './types.js'
+import type { CapturedImage, DiscardedRetrySpend, ImageAttachment, ImageReference, LoggedImageReference, LlmUsage, LlmUsagePayload, LogEvent, Message, ResultCard, RoleDefinition, RoleOutcome, SuspensionRecord, ToolCall, ToolManifest, ToolResult } from './types.js'
 import { isObject, isResultCard, safeJsonParse } from './validation.js'
+import { isCapturedImage, isImageAttachment, isLoggedImageReference } from './message-validation.js'
 import { checkGlobalBudgets, checkRoleBudgets } from './budgets.js'
 import { buildInitialHistory, createContextManager, truncateToolOutput, type ContextManager } from './context/index.js'
 import { logEvent, type EngineContext, type EngineDependencies, type ResumedRole, type RoleState, type SeededRole, type SuspendedTurn } from './engine-state.js'
@@ -16,6 +17,8 @@ import type { RunToolScope, ToolPlatform } from './tool-platform-port.js'
 import { parseFinishArguments } from './tools/builtin-tools.js'
 import type { PendingInterlude, PendingInvocation } from './checkpoint.js'
 import { suspensionFromFailure } from './suspension.js'
+import { MAX_IMAGES_PER_MESSAGE, MAX_IMAGES_PER_REQUEST } from './images/image-reference.js'
+import { uniqueImageReferences } from './images/image-references.js'
 
 interface DispatchContext {
 	toolPlatform: ToolPlatform
@@ -81,10 +84,18 @@ function serializeToolResult(result: ToolResult, maxChars: number): string {
 	return truncateToolOutput(text, maxChars).text
 }
 
+interface ShapedSentMessage {
+	role: string
+	content: string
+	tool_calls?: Array<{ id: string; type: string; function: { name: string; arguments: string } }>
+	images?: ImageAttachment[]
+}
+
 // Shapes a sent message for the llm_call payload: role and content only, plus tool_calls on assistant messages so the message list reflects the full prior turn.
+// Sent images are refs only; the exact wire payload (including resolved base64 data URLs) is captured separately as wireSent at full detail.
 // Sent-side reasoning is omitted to bound log volume (the received side still carries it), so the `full`-level log under-records replayed reasoning items and cannot reconstruct the wire payload byte-for-byte.
-function shapeSentMessage(message: Message): { role: string; content: string; tool_calls?: Array<{ id: string; type: string; function: { name: string; arguments: string } }> } {
-	const shaped: { role: string; content: string; tool_calls?: Array<{ id: string; type: string; function: { name: string; arguments: string } }> } = {
+function shapeSentMessage(message: Message): ShapedSentMessage {
+	const shaped: ShapedSentMessage = {
 		role: message.role,
 		content: message.content,
 	}
@@ -95,7 +106,17 @@ function shapeSentMessage(message: Message): { role: string; content: string; to
 			function: { name: call.function.name, arguments: call.function.arguments },
 		}))
 	}
+	if (message.images !== undefined && message.images.length > 0) shaped.images = message.images
 	return shaped
+}
+
+function sentImageReferences(messages: Message[]): LoggedImageReference[] {
+	const images: ImageAttachment[] = []
+	for (const message of messages) {
+		if (message.images === undefined) continue
+		images.push(...message.images)
+	}
+	return uniqueImageReferences(images)
 }
 
 // Shapes the assistant response actually received so a reviewer can reconstruct what the model returned: content, reasoning (if any), and the parsed tool calls (each call's id, function.name, and function.arguments — the exact parameters recoverable).
@@ -127,15 +148,17 @@ export function llmUsagePayload(usage: LlmUsage): LlmUsagePayload {
 // roleId is the instance id role_start already carries: a role may spawn a same-named child (the depth guard is the only limit), so identity in the log is the instance, not the name — the fold matches on it.
 // promptTokens is the full prompt bill (cached + uncached); cachedPromptTokens is the subset the endpoint served from its prompt cache, so the uncached prompt bill is promptTokens - cachedPromptTokens. The two are tracked separately because they are billed at different rates.
 // A successful call the endpoint answered without a usage report logs no usage field at all: absence means "the endpoint reported nothing" and must stay distinguishable from a reported zero for the log's readers.
-function llmCallPayload(roleName: string, roleId: string, sentMessages: Message[], sentFrom: number, messageCount: number, llmResult: SuccessfulLlmCall): unknown {
+function llmCallPayload(roleName: string, roleId: string, sentMessages: Message[], sentFrom: number, messageCount: number, llmResult: SuccessfulLlmCall, wireSent: Record<string, unknown> | undefined): unknown {
 	const payload: Record<string, unknown> = {
 		role: roleName,
 		roleId,
 		messageCount,
 		sentFrom,
 		sent: sentMessages.map(shapeSentMessage),
+		imageReferences: sentImageReferences(sentMessages),
 		received: shapeAssistantResponse(llmResult),
 	}
+	if (wireSent !== undefined) payload['wireSent'] = wireSent
 	if (llmResult.finishReason !== undefined) payload['finishReason'] = llmResult.finishReason
 	if (llmResult.usage !== undefined) payload['usage'] = llmUsagePayload(llmResult.usage)
 	return payload
@@ -260,13 +283,35 @@ function findTerminalEvent(events: readonly LogEvent[], type: string, callId: st
 	return undefined
 }
 
-// A standard-level log drops a tool_result's body but keeps its kind and identity, so a resumed call whose terminal is already durable is restored with a clearly marked placeholder. A finish result is reconstructed from the call's own arguments, because losing that card would turn a completed role into a placeholder success. Any other terminal with neither a body nor a valid kind is corrupt, not a success, so it fails fast rather than inventing an outcome.
-function replayToolResult(event: LogEvent, toolCall: ToolCall): ToolResult {
+interface ReplayedToolResult {
+	result: ToolResult
+	images?: ImageAttachment[]
+}
+
+function replayImageReferences(payload: Record<string, unknown> | undefined): ImageAttachment[] | undefined {
+	const rawReferences = payload?.['imageReferences']
+	if (rawReferences === undefined) return undefined
+	if (!Array.isArray(rawReferences) || !rawReferences.every(isLoggedImageReference)) throw new Error('resume: tool_result carries malformed image references')
+	if (rawReferences.length === 0) return undefined
+	return rawReferences.map((logged) => ({
+		reference: {
+			sha256: logged.reference.sha256,
+			mimeType: logged.reference.mimeType,
+			width: logged.reference.width,
+			height: logged.reference.height,
+		},
+		...(logged.detail !== undefined ? { detail: logged.detail } : {}),
+	}))
+}
+
+// A standard-level log drops a tool_result's body but keeps its kind, identity, and image references, so a resumed call whose terminal is already durable is restored with a clearly marked placeholder. A finish result is reconstructed from the call's own arguments, because losing that card would turn a completed role into a placeholder success. Any other terminal with neither a body nor a valid kind is corrupt, not a success, so it fails fast rather than inventing an outcome.
+function replayToolResult(event: LogEvent, toolCall: ToolCall): ReplayedToolResult {
 	const payload = payloadRecord(event)
 	const rawResult = payload?.['result']
-	if (isToolResultValue(rawResult)) return rawResult
+	if (isToolResultValue(rawResult)) return { result: rawResult }
 	const message = 'The tool result body was not retained at standard logging; the invocation completed before the restart.'
 	const kind = payload?.['kind']
+	const images = replayImageReferences(payload)
 	if (toolCall.function.name === 'finish') {
 		// The standard level keeps the kind but drops the body. A failed finish must stay a failure placeholder; only a successful finish is reconstructed from its arguments.
 		if (kind === 'success') {
@@ -274,13 +319,13 @@ function replayToolResult(event: LogEvent, toolCall: ToolCall): ToolResult {
 			if (!parsedArguments.ok || !isObject(parsedArguments.value)) throw new Error(`resume: finish call ${toolCall.id} has unparseable arguments`)
 			const parsedCard = parseFinishArguments(parsedArguments.value)
 			if (parsedCard.kind === 'error') throw new Error(`resume: finish call ${toolCall.id} cannot be recovered: ${parsedCard.message}`)
-			return { kind: 'success', data: parsedCard.card }
+			return { result: { kind: 'success', data: parsedCard.card } }
 		}
-		if (isErrorKind(kind)) return { kind, message }
+		if (isErrorKind(kind)) return { result: { kind, message } }
 		throw new Error(`resume: finish tool_result ${String(payload?.['callId'])} carries neither a result body nor a valid kind`)
 	}
-	if (kind === 'success') return { kind: 'success', data: { note: message } }
-	if (isErrorKind(kind)) return { kind, message }
+	if (kind === 'success') return { result: { kind: 'success', data: { note: message } }, ...(images !== undefined ? { images } : {}) }
+	if (isErrorKind(kind)) return { result: { kind, message } }
 	throw new Error(`resume: tool_result ${String(payload?.['callId'])} carries neither a result body nor a valid kind`)
 }
 
@@ -320,8 +365,8 @@ async function reconcilePendingInvocation(deps: EngineDependencies, context: Eng
 
 	let finalCard: ResultCard | null = null
 	if (terminal !== undefined) {
-		const result = isAsk ? replayAskResult(terminal, toolCall) : replayToolResult(terminal, toolCall)
-		finalCard = recordToolResult(deps, dispatchCtx.toolPlatform, roleState, context.roleName, registryEntry.roleId, dispatchCtx.maxToolOutputChars, toolCall, result, { invocation, replayed: true })
+		const replayed = isAsk ? { result: replayAskResult(terminal, toolCall) } : replayToolResult(terminal, toolCall)
+		finalCard = recordToolResult(deps, dispatchCtx.toolPlatform, roleState, context.roleName, registryEntry.roleId, dispatchCtx.maxToolOutputChars, toolCall, replayed.result, { invocation, replayed: true, ...(replayed.images !== undefined ? { replayedImages: replayed.images } : {}) })
 	} else {
 		if (!isAsk) deps.invocationJournal.toolStarted(invocation, context.roleName)
 		const toolOutcome = await dispatchCtx.toolPlatform.dispatch(dispatchCtx.roleDefinition, dispatchCtx.scope, toolCall, invocation)
@@ -367,43 +412,95 @@ interface RecordToolResultOptions {
 	invocation?: ToolInvocation
 	// True when replaying a terminal already present in the log: bookkeeping is applied, but no event is written a second time.
 	replayed?: boolean
+	// The refs retained by a standard-level tool_result log, used when the replayed result body itself was dropped.
+	replayedImages?: ImageAttachment[]
+}
+
+interface NormalizedToolResult {
+	result: ToolResult
+	images?: ImageAttachment[]
+}
+
+function historyImageCount(history: readonly Message[]): number {
+	let count = 0
+	for (const message of history) count += message.images?.length ?? 0
+	return count
+}
+
+function sameImageReference(left: ImageReference, right: ImageReference): boolean {
+	return left.sha256 === right.sha256 && left.mimeType === right.mimeType && left.width === right.width && left.height === right.height
+}
+
+// Validates and normalizes a settled tool result before any event is written. Captured bytes are put through the store and the derived reference replaces the tool-supplied one; a stored image is then verified so a resume can trust the same invariant.
+function normalizeToolResultImages(deps: EngineDependencies, roleState: RoleState, result: ToolResult, replayedImages: ImageAttachment[] | undefined): NormalizedToolResult {
+	const imageCount = replayedImages !== undefined ? replayedImages.length : result.kind === 'success' && result.images !== undefined && Array.isArray(result.images) ? result.images.length : 0
+	if (imageCount > MAX_IMAGES_PER_MESSAGE) throw new Error(`tool result carries more than ${MAX_IMAGES_PER_MESSAGE} images`)
+	if (historyImageCount(roleState.history) + imageCount > MAX_IMAGES_PER_REQUEST) throw new Error(`tool result would exceed the ${MAX_IMAGES_PER_REQUEST}-image request limit`)
+
+	if (replayedImages !== undefined) {
+		const images: ImageAttachment[] = []
+		for (const image of replayedImages) {
+			if (!isImageAttachment(image)) throw new Error('tool result carries a malformed image attachment')
+			deps.imageStore.verify(image.reference)
+			images.push({ reference: image.reference, ...(image.detail !== undefined ? { detail: image.detail } : {}) })
+		}
+		return { result, ...(images.length > 0 ? { images } : {}) }
+	}
+	if (result.kind !== 'success' || result.images === undefined) return { result }
+	if (!Array.isArray(result.images)) throw new Error('tool result carries malformed captured images')
+	if (result.images.length === 0) return { result }
+
+	const normalizedCaptured: CapturedImage[] = []
+	const images: ImageAttachment[] = []
+	for (const image of result.images) {
+		if (!isCapturedImage(image)) throw new Error('tool result carries a malformed captured image')
+		const derived = deps.imageStore.put(image.dataUrl, image.reference.mimeType)
+		if (!sameImageReference(derived, image.reference)) throw new Error(`tool result image reference does not match its captured bytes for ${image.reference.sha256}`)
+		deps.imageStore.verify(derived)
+		normalizedCaptured.push({ reference: derived, dataUrl: image.dataUrl, ...(image.detail !== undefined ? { detail: image.detail } : {}) })
+		images.push({ reference: derived, ...(image.detail !== undefined ? { detail: image.detail } : {}) })
+	}
+	return { result: { ...result, images: normalizedCaptured }, images }
 }
 
 // Records a settled tool call: writes its lifecycle event, appends the (truncated) tool message, and updates the counters. The live path passes the journal invocation so only the terminal is written here (the start was already journaled before dispatch); a replayed resume passes replayed so the terminal stays exactly once. ask_human is skipped here because its ask_human/human_answer pair is its lifecycle.
 function recordToolResult(deps: EngineDependencies, toolPlatform: ToolPlatform, roleState: RoleState, roleName: string, ownRoleId: string, maxToolOutputChars: number, toolCall: ToolCall, result: ToolResult, options: RecordToolResultOptions): ResultCard | null {
+	const normalized = normalizeToolResultImages(deps, roleState, result, options.replayedImages)
+	const normalizedResult = normalized.result
 	if (options.replayed !== true) {
-		const diagnostic = result.kind === 'unknown_tool' || result.kind === 'invalid_tool_call'
-		if (result.kind === 'unknown_tool') {
+		const diagnostic = normalizedResult.kind === 'unknown_tool' || normalizedResult.kind === 'invalid_tool_call'
+		if (normalizedResult.kind === 'unknown_tool') {
 			logEvent(deps.appendLog, 'unknown_tool', { role: roleName, tool: toolCall.function.name })
-		} else if (result.kind === 'invalid_tool_call') {
+		} else if (normalizedResult.kind === 'invalid_tool_call') {
 			logEvent(deps.appendLog, 'invalid_tool_call', { role: roleName, tool: toolCall.function.name })
 		} else if (toolCall.function.name === 'ask_human') {
 			// The ask handler/backend already wrote ask_human and human_answer with the invocation ids; a generic tool pair here would give the ask two competing lifecycles.
 		} else if (options.invocation === undefined) {
 			throw new Error(`recordToolResult: no invocation for tool result "${toolCall.function.name}"`)
 		} else {
-			maybeLogObservation(deps, toolPlatform, ownRoleId, toolCall.function.name, result)
-			deps.invocationJournal.toolFinished(options.invocation, roleName, result)
+			maybeLogObservation(deps, toolPlatform, ownRoleId, toolCall.function.name, normalizedResult)
+			deps.invocationJournal.toolFinished(options.invocation, roleName, normalizedResult)
 		}
 		// A resumed pending call can fail validation (its tool left the Guild) after its start was already written; close that started invocation even though the failure is diagnostic-only for a fresh dispatch.
 		if (diagnostic && options.invocation !== undefined && deps.invocationJournal.hasStarted(options.invocation.callId)) {
-			deps.invocationJournal.toolFinished(options.invocation, roleName, result)
+			deps.invocationJournal.toolFinished(options.invocation, roleName, normalizedResult)
 		}
 	}
 
-	appendToolMessage(roleState, toolCall, result, maxToolOutputChars)
+	appendToolMessage(roleState, toolCall, normalizedResult, maxToolOutputChars, normalized.images)
 
-	if (toolCall.function.name === 'finish' && result.kind === 'success' && isResultCard(result.data)) {
-		return result.data
+	if (toolCall.function.name === 'finish' && normalizedResult.kind === 'success' && isResultCard(normalizedResult.data)) {
+		return normalizedResult.data
 	}
 	return null
 }
 
-function appendToolMessage(roleState: RoleState, toolCall: ToolCall, result: ToolResult, maxToolOutputChars: number): void {
+function appendToolMessage(roleState: RoleState, toolCall: ToolCall, result: ToolResult, maxToolOutputChars: number, images: ImageAttachment[] | undefined): void {
 	roleState.history.push({
 		role: 'tool',
 		content: serializeToolResult(result, maxToolOutputChars),
 		tool_call_id: toolCall.id,
+		...(images !== undefined && images.length > 0 ? { images } : {}),
 	})
 	roleState.toolCallCount += 1
 	roleState.recentToolCalls.push({ tool: toolCall.function.name, argsHash: hashArguments(toolCall.function.arguments), resultKind: result.kind })
@@ -434,7 +531,7 @@ function closeUnexecutedCalls(deps: EngineDependencies, roleState: RoleState, co
 		const invocation = deps.invocationJournal.allocateToolCall(toolCall, registryEntry.roleId)
 		deps.invocationJournal.toolStarted(invocation, context.roleName)
 		deps.invocationJournal.toolFinished(invocation, context.roleName, result)
-		appendToolMessage(roleState, toolCall, result, dispatchCtx.maxToolOutputChars)
+		appendToolMessage(roleState, toolCall, result, dispatchCtx.maxToolOutputChars, undefined)
 	}
 }
 
@@ -899,11 +996,13 @@ async function executeRoleLoop(
 
 		// The streaming tap fans each payload-text delta out through the run-scoped publisher, stamped with this role instance's identity so a client can attribute streamed text to the right role.
 		// llm_output_start is persisted rather than published live so the flow model can settle the caller's lingering return from the log alone at the first output byte; llm_call_start cannot settle it because dispatch only begins the transit, not the acknowledgement of the returned tool.
+		let wireSent: Record<string, unknown> | undefined
 		const llmResult = await deps.llmCaller.call({
 			messages,
 			tools: allowedToolsManifests,
 			onDelta: (delta) => deps.publishDelta({ roleId: registryEntry.roleId, role: context.roleName, ...delta }),
 			onOutputStart: () => logEvent(deps.appendLog, 'llm_output_start', { role: context.roleName, roleId: registryEntry.roleId }),
+			onRequest: (body) => { wireSent = body },
 		})
 
 		const handling = handleLlmResult(llmResult, roleState, deps, context, contextManager, registryEntry.roleId)
@@ -916,7 +1015,7 @@ async function executeRoleLoop(
 			// Delta protocol: a valid baseline (the request count of the role's last logged llm_call) slices the sent list down to the messages added since that call; an absent or out-of-range baseline — first turn, or a context edit or compaction that rewrote the history — falls back to the full snapshot. The baseline then advances to this request's size so the next event slices from here. The baseline indexes the request, which is the role's history itself.
 			const baseline = roleState.logSentBaseline
 			const sentFrom = baseline !== undefined && baseline <= messages.length ? baseline : 0
-			logEvent(deps.appendLog, 'llm_call', llmCallPayload(context.roleName, registryEntry.roleId, messages.slice(sentFrom), sentFrom, messages.length, llmResult))
+			logEvent(deps.appendLog, 'llm_call', llmCallPayload(context.roleName, registryEntry.roleId, messages.slice(sentFrom), sentFrom, messages.length, llmResult, wireSent))
 			roleState.logSentBaseline = messages.length
 		}
 		if (handling.kind === 'continue') continue

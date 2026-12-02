@@ -16,6 +16,8 @@ const fullLlmCallPayload = {
 	received: { content: 'working on it', toolCalls: [{ id: 'c1', function: { name: 'read_file', arguments: '{"path":"x"}' } }] },
 	usage: { promptTokens: 100, completionTokens: 20, totalTokens: 120, cachedPromptTokens: 40 },
 	finishReason: 'tool_calls',
+	imageReferences: [{ reference: { sha256: 'a'.repeat(64), mimeType: 'image/png', width: 10, height: 20 }, detail: 'high' }],
+	wireSent: { model: 'm', input: [{ role: 'user', content: [{ type: 'input_text', text: 'task' }, { type: 'input_image', image_url: 'data:image/png;base64,AAAA', detail: 'auto' }] }], stream: true },
 }
 
 const fullToolResultPayload = {
@@ -25,6 +27,7 @@ const fullToolResultPayload = {
 	callId: 'tool:call-1',
 	parentCallId: 'role:coder-1-2',
 	result: { kind: 'success', data: { path: 'x', bytes: 4 } },
+	imageReferences: [{ reference: { sha256: 'a'.repeat(64), mimeType: 'image/png', width: 10, height: 20 }, detail: 'high' }],
 }
 
 describe('isLogLevel', () => {
@@ -72,6 +75,7 @@ describe('applyLogLevel under standard: llm_call slimming', () => {
 				messageCount: 3,
 				usage: { promptTokens: 100, completionTokens: 20, totalTokens: 120, cachedPromptTokens: 40 },
 				finishReason: 'tool_calls',
+				imageReferences: [{ reference: { sha256: 'a'.repeat(64), mimeType: 'image/png', width: 10, height: 20 }, detail: 'high' }],
 			},
 		})
 	})
@@ -106,7 +110,7 @@ describe('applyLogLevel under standard: tool_result slimming', () => {
 		expect(slimmed).toEqual({
 			timestamp: '2026-01-01T00:00:00.000Z',
 			type: 'tool_result',
-			payload: { role: 'coder', tool: 'write_file', kind: 'success', callId: 'tool:call-1', parentCallId: 'role:coder-1-2' },
+			payload: { role: 'coder', tool: 'write_file', kind: 'success', callId: 'tool:call-1', parentCallId: 'role:coder-1-2', imageReferences: [{ reference: { sha256: 'a'.repeat(64), mimeType: 'image/png', width: 10, height: 20 }, detail: 'high' }] },
 		})
 	})
 
@@ -182,6 +186,16 @@ describe('applyLogLevel never mutates its input', () => {
 		const slimmed = applyLogLevel(frozen, 'standard')
 
 		expect(frozen.payload).toEqual(fullToolResultPayload)
-		expect(slimmed.payload).toEqual({ role: 'coder', tool: 'write_file', kind: 'success', callId: 'tool:call-1', parentCallId: 'role:coder-1-2' })
+		expect(slimmed.payload).toEqual({ role: 'coder', tool: 'write_file', kind: 'success', callId: 'tool:call-1', parentCallId: 'role:coder-1-2', imageReferences: [{ reference: { sha256: 'a'.repeat(64), mimeType: 'image/png', width: 10, height: 20 }, detail: 'high' }] })
+	})
+})
+
+describe('applyLogLevel under standard: wire payload and image refs', () => {
+	test('drops wireSent base64 while retaining imageReferences', () => {
+		const slimmed = applyLogLevel(event('llm_call', fullLlmCallPayload), 'standard')
+		if (!isObject(slimmed.payload)) throw new Error('expected a record payload')
+		expect('wireSent' in slimmed.payload).toBe(false)
+		expect(slimmed.payload['imageReferences']).toEqual(fullLlmCallPayload.imageReferences)
+		expect(JSON.stringify(slimmed)).not.toContain('data:image')
 	})
 })
