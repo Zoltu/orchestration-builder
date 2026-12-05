@@ -31,7 +31,7 @@ export interface ContextDependencies {
 
 export interface ContextManager {
 	observeSuccess(roleState: RoleState, usage: LlmUsage | undefined): void
-	observeRejection(roleState: RoleState, rejection: ContextRejection): ContextDecision
+	observeRejection(roleState: RoleState, rejection: ContextRejection, roleId?: string): ContextDecision
 	resolveSafePoint(roleState: RoleState, entry: RoleRegistryEntry): Promise<ContextDecision>
 }
 
@@ -76,10 +76,11 @@ export function createContextManager(context: EngineContext, dependencies: Conte
 		logEvent(dependencies.appendLog, 'context_pressure', { role: context.roleName, promptTokens: roleState.lastPromptTokens, effectiveBudget: budget })
 	}
 
-	function observeRejection(roleState: RoleState, rejection: ContextRejection): ContextDecision {
+	function observeRejection(roleState: RoleState, rejection: ContextRejection, roleId?: string): ContextDecision {
 		recordContextRejection(dependencies.contextPressureTracker, rejection.promptTokens)
 		logEvent(dependencies.appendLog, 'context_budget_exceeded', {
 			role: context.roleName,
+			...(roleId !== undefined ? { roleId } : {}),
 			promptTokens: rejection.promptTokens,
 			contextWindow: rejection.contextWindow,
 		})

@@ -193,6 +193,7 @@ function makeDeps(llm: FakeLlm, persistence: FakePersistenceFns, loadedGuild: Lo
 		readProjectDoc: () => ({ kind: 'unavailable', reason: 'not used in these tests' }),
 		readPriorRootSnapshot: fakeRootSnapshots.readPriorRootSnapshot,
 		readRunLogEvents: () => persistence.state.events,
+		materializeRunLogEvent: (event) => event,
 		baseTracker,
 		readWorkspaceGitState: async () => ({ isRepository: false, unbornHead: false, uncommittedPaths: [] }),
 	}

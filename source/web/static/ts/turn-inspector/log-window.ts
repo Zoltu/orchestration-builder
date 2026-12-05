@@ -6,7 +6,7 @@ import type { TurnEntry } from './turns.js'
 export const INSPECTOR_WINDOW_SIZE = 200
 
 // The poll-refresh page cap: the largest gap one tail-refresh fetch can bridge (bounded by the endpoint's own limit cap).
-export const INSPECTOR_PAGE_LIMIT = 500
+export const INSPECTOR_PAGE_LIMIT = 200
 
 // The loaded-range retention cap: while the modal sits open on an active run the tail refresh keeps appending to the loaded events, so past this many loaded events the poll takes the fresh-tail-window resync instead of appending.
 export const INSPECTOR_RETENTION_LIMIT = INSPECTOR_WINDOW_SIZE * 20
@@ -90,6 +90,12 @@ export function mergeLogEvents(firstEvents: unknown, secondEvents: unknown): Log
 function isLogWindowEventRow(value: unknown): value is LogWindowEvent {
 	if (!isObject(value)) return false
 	return readEventIndex(value['index']) !== null
+}
+
+// The detail fetch URL for one event: a scoped inspector addresses the event's local index in the agent projection and carries the instance so the server reads that projection.
+export function logDetailUrl(runId: string, scopeRoleId: string | null, eventIndex: number): string {
+	const scope = scopeRoleId !== null ? `&instance=${encodeURIComponent(scopeRoleId)}` : ''
+	return `api/runs/${encodeURIComponent(runId)}/log?detail=${eventIndex}${scope}`
 }
 
 // The windowed-log fetch URL for one page: the optional instance scope filters server-side, and offset/limit window the (filtered) sequence.

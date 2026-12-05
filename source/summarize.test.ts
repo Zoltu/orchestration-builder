@@ -44,6 +44,7 @@ function createHarness(initialResult: LlmCallResult) {
 		recordLlmUsage: (runId, usage) => {
 			recordedUsage.push({ runId, usage })
 		},
+		materializeRunLogEvent: (_runId, event) => event,
 	}
 	return {
 		dependencies,
@@ -172,6 +173,20 @@ describe('summarizeRunCompletion', () => {
 		expect(briefing).toContain('The operator changed the plan: use sessions not jwt')
 		expect(briefing).toContain('Outcome (success): login fixed')
 		expect(harness.writes).toEqual([{ runId: 'run-1', summary: 'Fixed the login redirect loop and added tests' }])
+	})
+
+	test('materializes a large externalized interrupt message before briefing the model', async () => {
+		const harness = createHarness(successResult('Done'))
+		const messageRef = `sha256:${'1'.repeat(64)}`
+		const largeMessage = 'LARGE INTERRUPT MESSAGE '.repeat(200)
+		harness.log.text = JSON.stringify({ timestamp: '2026-01-01T00:00:10.000Z', type: 'interrupt', payload: { trigger: 'inquiry', handler: 'inquiry_responder', target: 'coder-1-2' }, bodyRefs: { message: messageRef } })
+		harness.dependencies.materializeRunLogEvent = (_runId, event) => event.bodyRefs?.message === messageRef
+			? { ...event, payload: { trigger: 'inquiry', handler: 'inquiry_responder', target: 'coder-1-2', message: largeMessage } }
+			: event
+		await createTaskSummarizer(harness.dependencies).summarizeRunCompletion(sampleMeta())
+		const request = defined(harness.requests[0], 'harness.requests[0]')
+		const briefing = defined(request.messages[1], 'request.messages[1]').content
+		expect(briefing).toContain(largeMessage)
 	})
 
 	test('includes the error message for a failed run', async () => {

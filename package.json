@@ -8,6 +8,10 @@
 		"typecheck": "bun --bun tsc --noEmit",
 		"test": "bun test --randomize --concurrent source/",
 		"map": "bun source/tools/repo-map.ts",
+		"log:migrate": "bun source/tools/run-log.ts migrate",
+		"log:export": "bun source/tools/run-log.ts export",
+		"log:cat": "bun source/tools/run-log.ts cat",
+		"log:verify": "bun source/tools/run-log.ts verify",
 		"validate-data": "bun source/tools/validate-data.ts",
 		"bench:smoke": "cd benchmarks/hello_001 && bun test tests/",
 		"start": "bun source/serve.ts"

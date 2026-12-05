@@ -11,6 +11,7 @@ import type { DeploymentConfig, EffortLevel, GuildConfig, InvolvementLevel, LogE
 import type { HealthView } from '../executor/index.js'
 import { isObject, isRunMeta } from '../executor/validation.ts'
 import { parseLogEvents, parseRunMeta, type RunSnapshot } from '../run-log/index.js'
+import { BODY_OMITTED_PLACEHOLDER, createMaterializationBudget, materializeEventForDisplay, materializeEventWithBudget } from '../run-log/store/index.js'
 import type { BuildInfo } from './build-info.ts'
 import { createTaskThreadCoreReader, createTaskThreadReader, createThreadJournalStore } from '../task-thread/index.ts'
 import type { TaskThreadReaderResult, TaskThreadResponse, TaskThreadSummarySnapshot } from '../task-thread/index.ts'
@@ -560,7 +561,7 @@ function createTestProviderSuspension(): { adoptSuspendedRun(runId: string): voi
 	}
 }
 
-function createHandlerHarness(options: { runIdCollides?: boolean, build?: BuildInfo | null, initialQueueItems?: QueueSeedItem[], initialCheckpoints?: Map<string, string>, initialMetas?: Map<string, string>, flowFeedOptions?: FlowFeedResponderOptions, listRunIds?: ListRunIds, readRunFormat?: ReadRunFormat, canDispatch?: () => boolean, health?: HealthView, readTaskThread?: (runId: string, request?: { limit?: number, before?: string }) => TaskThreadReaderResult, requestTaskThreadSummary?: (runId: string) => TaskThreadSummarySnapshot, deletePauseRequest?: () => boolean, readRunDiagnostics?: (runId: string) => RunDiagnostics | null } = {}): HandlerHarness {
+function createHandlerHarness(options: { runIdCollides?: boolean, build?: BuildInfo | null, initialQueueItems?: QueueSeedItem[], initialCheckpoints?: Map<string, string>, initialMetas?: Map<string, string>, flowFeedOptions?: FlowFeedResponderOptions, listRunIds?: ListRunIds, readRunFormat?: ReadRunFormat, canDispatch?: () => boolean, health?: HealthView, readTaskThread?: (runId: string, request?: { limit?: number, before?: string }) => TaskThreadReaderResult, requestTaskThreadSummary?: (runId: string) => TaskThreadSummarySnapshot, deletePauseRequest?: () => boolean, readRunDiagnostics?: (runId: string) => RunDiagnostics | null, readRunLogAgentText?: (runId: string, roleId: string) => string | null, materializeRunLogEventForDisplay?: (runId: string, event: LogEvent) => LogEvent, snapshotOverrides?: Map<string, RunSnapshotRaw>, readAgentIndexEvents?: (runId: string) => LogEvent[] | null, createRunLogDisplayMaterializer?: (runId: string) => (event: LogEvent) => LogEvent } = {}): HandlerHarness {
 	let resolveActive: (meta: RunMeta) => void = () => {}
 	let resolveResumed: (meta: RunMeta) => void = () => {}
 	let capturedEffort: EffortLevel | undefined
@@ -583,7 +584,7 @@ function createHandlerHarness(options: { runIdCollides?: boolean, build?: BuildI
 	// Metas a fake run start/resume has written, layered over the fixture snapshots: the real executor writes a running meta as its first act (and the resumed meta flip is what the UI reads), so the fake mirrors that write synchronously at call time — the same point the real writeMeta lands inside submission.resume.
 	const metaOverrides = new Map<string, string>(options.initialMetas ?? [])
 	const harnessRawSnapshot = (runId: string): RunSnapshotRaw => {
-		const base = rawSnapshotById(runId)
+		const base = options.snapshotOverrides?.get(runId) ?? rawSnapshotById(runId)
 		return { metaText: metaOverrides.get(runId) ?? base.metaText, logText: base.logText }
 	}
 	const harnessReadRunMetaById = (runId: string): string | null => harnessRawSnapshot(runId).metaText
@@ -692,6 +693,12 @@ function createHandlerHarness(options: { runIdCollides?: boolean, build?: BuildI
 			runState: createRunState({ humanBackend, interruptChannel }),
 			runSubmission: submission,
 			readRunSnapshot: harnessReadRunSnapshot,
+			readRunLogAgentText: options.readRunLogAgentText ?? (() => null),
+			readAgentIndexEvents: options.readAgentIndexEvents ?? (() => null),
+			createRunLogDisplayMaterializer: options.createRunLogDisplayMaterializer ?? ((runId) => {
+				const injected = options.materializeRunLogEventForDisplay
+				return injected === undefined ? (event) => event : (event) => injected(runId, event)
+			}),
 			readRunMetaById: harnessReadRunMetaById,
 			readRunListSummary,
 			readRunPlanById,
@@ -1610,8 +1617,8 @@ describe('GET /api/runs/:id/log', () => {
 		const response = await handler(get('/api/runs/run-long/log?limit=100000'))
 		expect(response.status).toBe(200)
 		const body = await response.json()
-		expect(body.limit).toBe(500)
-		expect(body.events.length).toBe(250)
+		expect(body.limit).toBe(200)
+		expect(body.events.length).toBe(200)
 	})
 
 	test('returns an empty page with the correct total when offset is past the end', async () => {
@@ -1833,6 +1840,243 @@ describe('GET /api/runs/:id/log', () => {
 		expect(body.index).toBe(2)
 		expect(body.detailSections.map((section: { label: string }) => section.label)).toEqual(['arguments'])
 	})
+
+	test('v2 bodies materialize only the selected page and support scoped agent detail indices', async () => {
+		const runId = 'run-v2-log'
+		const sentRef = `sha256:${'1'.repeat(64)}`
+		const receivedRef = `sha256:${'2'.repeat(64)}`
+		const argsRef = `sha256:${'3'.repeat(64)}`
+		const resultRef = `sha256:${'4'.repeat(64)}`
+		const summaryRef = `sha256:${'5'.repeat(64)}`
+		const wireRef = `sha256:${'6'.repeat(64)}`
+		const sentBody = [{ role: 'system', content: 'SENT BODY' }, { role: 'user', content: 'task' }]
+		const receivedBody = { content: 'RECEIVED BODY', toolCalls: [] }
+		const bodies = new Map<string, unknown>([[sentRef, sentBody], [receivedRef, receivedBody], [argsRef, '{"path":"x"}'], [resultRef, { ok: true }], [summaryRef, 'SUMMARY BODY']])
+		const roleEvents = [
+			{ timestamp: 't1', type: 'role_start', payload: { role: 'planner', roleId: 'planner-0-1', depth: 0 } },
+			{ timestamp: 't2', type: 'llm_call', payload: { role: 'planner', roleId: 'planner-0-1', messageCount: 2, sentFrom: 0, usage: { totalTokens: 3 } }, bodyRefs: { sent: sentRef, received: receivedRef, wireSent: wireRef } },
+			{ timestamp: 't3', type: 'tool_call', payload: { role: 'planner', roleId: 'planner-0-1', tool: 'write_file' }, bodyRefs: { arguments: argsRef } },
+			{ timestamp: 't4', type: 'tool_result', payload: { role: 'planner', roleId: 'planner-0-1', tool: 'write_file', kind: 'success' }, bodyRefs: { result: resultRef } },
+			{ timestamp: 't5', type: 'role_finished', payload: { role: 'planner', roleId: 'planner-0-1', status: 'success' }, bodyRefs: { summary: summaryRef } },
+		].map((event, index) => ({ ...event, seq: index + 1 }))
+		const runEvents = [{ timestamp: 't0', type: 'effort_set', payload: { effort: 'quick' }, seq: 0 }, ...roleEvents]
+		const snapshotOverrides = new Map<string, RunSnapshotRaw>([[runId, {
+			metaText: JSON.stringify({ runId, guildPath: 'guild', benchmarkPath: 'bench', task: 'v2 task', status: 'success', startTime: '2026-01-01T00:00:00.000Z', endTime: '2026-01-01T00:01:00.000Z' }),
+			logText: runEvents.map((event) => JSON.stringify(event)).join('\n'),
+		}]])
+		const agentText = roleEvents.map((event) => JSON.stringify(event)).join('\n')
+		let materializeCalls = 0
+		const { handler } = createHandlerHarness({
+			snapshotOverrides,
+			readRunLogAgentText: (requestedRunId, roleId) => requestedRunId === runId && roleId === 'planner-0-1' ? agentText : null,
+			materializeRunLogEventForDisplay: (_runId, event) => {
+				materializeCalls++
+				return materializeEventForDisplay(event, (ref) => {
+					if (!bodies.has(ref)) throw new Error(`missing body ${ref}`)
+					return bodies.get(ref)
+				})
+			},
+		})
+
+		materializeCalls = 0
+		const windowBody = await (await handler(get(`/api/runs/${runId}/log?offset=2&limit=1`))).json()
+		expect(materializeCalls).toBe(1)
+		expect(windowBody.events[0].index).toBe(2)
+		expect(windowBody.events[0].payload.sent).toEqual(sentBody)
+		expect(windowBody.events[0].payload.received).toEqual(receivedBody)
+		expect(windowBody.events[0].payload).not.toHaveProperty('wireSent')
+
+		materializeCalls = 0
+		const detailBody = await (await handler(get(`/api/runs/${runId}/log?detail=2`))).json()
+		expect(materializeCalls).toBe(1)
+		expect(detailBody.detailSections.map((section: { label: string }) => section.label)).toEqual(['sent', 'received', 'usage'])
+		expect(detailBody.detailSections[0].content).toEqual(sentBody)
+		expect(detailBody.detailSections[1].content).toEqual(receivedBody)
+
+		materializeCalls = 0
+		const textResponse = await handler(get(`/api/runs/${runId}/log?format=text&offset=2&limit=1`))
+		expect(materializeCalls).toBe(1)
+		expect(await textResponse.text()).toContain('t2')
+
+		materializeCalls = 0
+		const scopedBody = await (await handler(get(`/api/runs/${runId}/log?instance=planner-0-1&offset=1&limit=1`))).json()
+		expect(materializeCalls).toBe(1)
+		expect(scopedBody.total).toBe(5)
+		expect(scopedBody.events[0].index).toBe(2)
+		expect(scopedBody.events[0].timestamp).toBe('t2')
+		expect(scopedBody.events[0].payload.sent).toEqual(sentBody)
+
+		materializeCalls = 0
+		const scopedDetail = await (await handler(get(`/api/runs/${runId}/log?instance=planner-0-1&detail=2`))).json()
+		expect(materializeCalls).toBe(1)
+		expect(scopedDetail.index).toBe(2)
+		expect(scopedDetail.detailSections[0].content).toEqual(sentBody)
+
+		const scopedSummary = await (await handler(get(`/api/runs/${runId}/log?instance=planner-0-1&detail=5`))).json()
+		expect(scopedSummary.detailSections[0]).toEqual({ label: 'summary', content: 'SUMMARY BODY' })
+		const unscopedResult = await (await handler(get(`/api/runs/${runId}/log?detail=4`))).json()
+		expect(unscopedResult.detailSections[0]).toEqual({ label: 'result', content: { ok: true } })
+
+		const unknownScope = await (await handler(get(`/api/runs/${runId}/log?instance=nobody&offset=0&limit=5`))).json()
+		expect(unknownScope.total).toBe(0)
+		expect(unknownScope.events).toEqual([])
+	})
+
+
+	test('scoped v2 windows use global seq indices and merge ancestor lifecycle from the role index', async () => {
+		const runId = 'run-v2-scoped-seq'
+		const sentRef = `sha256:${'7'.repeat(64)}`
+		const sentBody = [{ role: 'user', content: 'GLOBAL SENT BODY' }]
+		const rootStart = { timestamp: 't0', type: 'role_start', payload: { role: 'root', roleId: 'root-0-1', callId: 'role:root-0-1', depth: 0 }, seq: 0 }
+		const childStart = { timestamp: 't1', type: 'role_start', payload: { role: 'child', roleId: 'child-1-2', callId: 'role:child-1-2', parentRoleId: 'root-0-1', parentCallId: 'role:root-0-1', depth: 1 }, seq: 1 }
+		const grandStart = { timestamp: 't2', type: 'role_start', payload: { role: 'grand', roleId: 'grand-2-3', callId: 'role:grand-2-3', parentRoleId: 'child-1-2', parentCallId: 'role:child-1-2', depth: 2 }, seq: 2 }
+		const grandLlm = { timestamp: 't3', type: 'llm_call', payload: { role: 'grand', roleId: 'grand-2-3', messageCount: 1, sentFrom: 0 }, bodyRefs: { sent: sentRef }, seq: 3 }
+		const interrupt = { timestamp: 't4', type: 'interrupt', payload: { trigger: 'inquiry', message: 'status?' }, seq: 4 }
+		const providerFailure = { timestamp: 't5', type: 'provider_failure', payload: { role: 'grand', roleId: 'grand-2-3', category: 'billing', message: 'provider said no', detail: 'SECRET PROVIDER DETAIL' }, seq: 5 }
+		const runEvents = [rootStart, childStart, grandStart, grandLlm, interrupt, providerFailure]
+		const agentEvents = [grandStart, grandLlm, providerFailure]
+		const snapshotOverrides = new Map<string, RunSnapshotRaw>([[runId, {
+			metaText: JSON.stringify({ runId, guildPath: 'guild', benchmarkPath: 'bench', task: 'scoped seq', status: 'running', startTime: '2026-01-01T00:00:00.000Z' }),
+			logText: runEvents.map((event) => JSON.stringify(event)).join('\n'),
+		}]])
+		const { handler } = createHandlerHarness({
+			snapshotOverrides,
+			readRunLogAgentText: (requestedRunId, roleId) => requestedRunId === runId && roleId === 'grand-2-3' ? agentEvents.map((event) => JSON.stringify(event)).join('\n') : null,
+			readAgentIndexEvents: (requestedRunId) => requestedRunId === runId ? [rootStart, childStart, grandStart] : null,
+			materializeRunLogEventForDisplay: (_runId, event) => materializeEventForDisplay(event, (ref) => ref === sentRef ? sentBody : null),
+		})
+
+		const scoped = await (await handler(get(`/api/runs/${runId}/log?instance=grand-2-3&offset=0&limit=20`))).json()
+		expect(scoped.total).toBe(5)
+		expect(scoped.events.map((event: { index: number }) => event.index)).toEqual([0, 1, 2, 3, 5])
+		expect(scoped.events.map((event: { type: string }) => event.type)).toEqual(['role_start', 'role_start', 'role_start', 'llm_call', 'provider_failure'])
+		const scopedProvider = scoped.events[4]
+		expect(scopedProvider.payload).not.toHaveProperty('detail')
+		expect(scopedProvider.payload.message).toBe('provider said no')
+
+		const unscoped = await (await handler(get(`/api/runs/${runId}/log?offset=0&limit=20`))).json()
+		expect(unscoped.events.map((event: { index: number }) => event.index)).toEqual([0, 1, 2, 3, 4, 5])
+
+		const detail = await (await handler(get(`/api/runs/${runId}/log?instance=grand-2-3&detail=3`))).json()
+		expect(detail.index).toBe(3)
+		expect(detail.detailSections[0]).toEqual({ label: 'sent', content: sentBody })
+	})
+})
+
+describe('run route safety', () => {
+	test('rejects traversal and absolute run ids before reading the log or flow stores', async () => {
+		const { handler } = createHandlerHarness()
+		for (const path of [
+			'/api/runs/..%2Frun-tree/log',
+			'/api/runs/%2Fetc%2Fpasswd/log',
+			'/api/runs/..%2Frun-tree/flow',
+			'/api/runs/%2Fetc%2Fpasswd/flow',
+		]) {
+			const response = await handler(get(path))
+			expect(response.status).toBe(404)
+			expect(await response.json()).toEqual({ ok: false, error: 'not_found' })
+		}
+	})
+})
+
+describe('v2 read-surface materialization', () => {
+	test('run view materializes externalized control text without reading tool or llm bodies', async () => {
+		const runId = 'run-v2-runview'
+		const questionRef = `sha256:${'1'.repeat(64)}`
+		const contextRef = `sha256:${'2'.repeat(64)}`
+		const resultRef = `sha256:${'3'.repeat(64)}`
+		const sentRef = `sha256:${'4'.repeat(64)}`
+		const events = [
+			{ timestamp: 't0', type: 'ask_human', seq: 0, payload: { id: 'q1', callId: 'ask:1', parentCallId: 'role:root-0-1' }, bodyRefs: { question: questionRef, context: contextRef } },
+			{ timestamp: 't1', type: 'tool_result', seq: 1, payload: { role: 'root', tool: 'read_file', kind: 'success' }, bodyRefs: { result: resultRef } },
+			{ timestamp: 't2', type: 'llm_call', seq: 2, payload: { role: 'root', roleId: 'root-0-1' }, bodyRefs: { sent: sentRef } },
+		]
+		const calls: string[] = []
+		const snapshotOverrides = new Map<string, RunSnapshotRaw>([[runId, {
+			metaText: JSON.stringify({ runId, task: 't', status: 'success', startTime: '2026-01-01T00:00:00.000Z', endTime: '2026-01-01T00:01:00.000Z' }),
+			logText: events.map((event) => JSON.stringify(event)).join('\n'),
+		}]])
+		const { handler } = createHandlerHarness({
+			snapshotOverrides,
+			materializeRunLogEventForDisplay: (_runId, event) => {
+				calls.push(event.type)
+				if (event.type === 'ask_human') return { ...event, payload: { id: 'q1', callId: 'ask:1', parentCallId: 'role:root-0-1', question: 'CONTROL QUESTION', context: 'CONTROL CONTEXT' } }
+				throw new Error(`unexpected materialization of ${event.type}`)
+			},
+		})
+		const body = await (await handler(get(`/api/runs/${runId}`))).json()
+		expect(calls).toEqual(['ask_human'])
+		expect(body.questionHistory[0].question).toBe('CONTROL QUESTION')
+		expect(body.questionHistory[0].context).toBe('CONTROL CONTEXT')
+	})
+
+	test('base flow materializes control events but never tool or llm bodies', async () => {
+		const runId = 'run-v2-flow-control'
+		const taskRef = `sha256:${'5'.repeat(64)}`
+		const questionRef = `sha256:${'6'.repeat(64)}`
+		const contextRef = `sha256:${'7'.repeat(64)}`
+		const messageRef = `sha256:${'8'.repeat(64)}`
+		const argsRef = `sha256:${'9'.repeat(64)}`
+		const sentRef = `sha256:${'a'.repeat(64)}`
+		const events = [
+			{ timestamp: 't0', type: 'role_start', seq: 0, payload: { role: 'root', roleId: 'root-0-1', callId: 'role:root-0-1', depth: 0 }, bodyRefs: { task: taskRef } },
+			{ timestamp: 't1', type: 'ask_human', seq: 1, payload: { id: 'q1', callId: 'ask:1', parentCallId: 'role:root-0-1' }, bodyRefs: { question: questionRef, context: contextRef } },
+			{ timestamp: 't2', type: 'plan_modification', seq: 2, payload: { target: 'root-0-1' }, bodyRefs: { message: messageRef } },
+			{ timestamp: 't3', type: 'tool_call', seq: 3, payload: { role: 'root', roleId: 'root-0-1', tool: 'read_file', callId: 'tool:1', parentCallId: 'role:root-0-1' }, bodyRefs: { arguments: argsRef } },
+			{ timestamp: 't4', type: 'llm_call', seq: 4, payload: { role: 'root', roleId: 'root-0-1' }, bodyRefs: { sent: sentRef } },
+		]
+		const calls: string[] = []
+		const snapshotOverrides = new Map<string, RunSnapshotRaw>([[runId, {
+			metaText: JSON.stringify({ runId, task: 't', status: 'running', startTime: '2026-01-01T00:00:00.000Z' }),
+			logText: events.map((event) => JSON.stringify(event)).join('\n'),
+		}]])
+		const { handler } = createHandlerHarness({
+			snapshotOverrides,
+			materializeRunLogEventForDisplay: (_runId, event) => {
+				calls.push(event.type)
+				if (event.type === 'role_start') return { ...event, payload: { role: 'root', roleId: 'root-0-1', callId: 'role:root-0-1', depth: 0, task: 'CONTROL TASK' } }
+				if (event.type === 'ask_human') return { ...event, payload: { id: 'q1', callId: 'ask:1', parentCallId: 'role:root-0-1', question: 'CONTROL QUESTION', context: 'CONTROL CONTEXT' } }
+				if (event.type === 'plan_modification') return { ...event, payload: { target: 'root-0-1', message: 'CONTROL PLAN' } }
+				throw new Error(`unexpected materialization of ${event.type}`)
+			},
+		})
+		const response = await handler(get(`/api/runs/${runId}/flow`))
+		expect(response.status).toBe(200)
+		expect(calls).toEqual(['role_start', 'ask_human', 'plan_modification'])
+		const model = flowModelFromFrame(await response.json())
+		expect(model.participants.filter((participant) => participant.kind === 'human').length).toBeGreaterThanOrEqual(2)
+	})
+
+	test('a poll succeeds when the materialization budget stops further body reads', async () => {
+		const runId = 'run-v2-budget'
+		const refs: Record<string, string> = {}
+		for (let index = 0; index < 20; index++) refs[`field${index}`] = `sha256:${String(index).padStart(64, '0')}`
+		const events = [{ timestamp: 't0', type: 'llm_call', seq: 0, payload: { role: 'root', roleId: 'root-0-1' }, bodyRefs: refs }]
+		const snapshotOverrides = new Map<string, RunSnapshotRaw>([[runId, {
+			metaText: JSON.stringify({ runId, task: 't', status: 'running', startTime: '2026-01-01T00:00:00.000Z' }),
+			logText: events.map((event) => JSON.stringify(event)).join('\n'),
+		}]])
+		const reads: string[] = []
+		const bodyStore = {
+			size: () => 2 * 1024 * 1024,
+			readWithSize: (ref: string) => {
+				reads.push(ref)
+				return { value: `VALUE ${ref}`, bytes: 2 * 1024 * 1024 }
+			},
+		}
+		const budget = createMaterializationBudget(bodyStore, 3 * 1024 * 1024)
+		const { handler } = createHandlerHarness({
+			snapshotOverrides,
+			createRunLogDisplayMaterializer: () => (event) => materializeEventWithBudget(event, budget),
+		})
+		const response = await handler(get(`/api/runs/${runId}/log?offset=0&limit=1`))
+		expect(response.status).toBe(200)
+		const body = await response.json()
+		expect(reads.length).toBe(1)
+		expect(body.events[0].payload.field0).toContain('VALUE')
+		expect(Object.values(body.events[0].payload)).toContain(BODY_OMITTED_PLACEHOLDER)
+	})
+
 })
 
 describe('GET /api/runs/:id/flow', () => {
@@ -1934,6 +2178,48 @@ describe('GET /api/runs/:id/flow', () => {
 		expect(response.status).toBe(404)
 		expect(await response.json()).toEqual({ ok: false, error: 'not_found' })
 	})
+
+	test('v2 flow detail materializes bodies while the base poll never reads them', async () => {
+		const runId = 'run-v2-flow'
+		const argsRef = `sha256:${'a'.repeat(64)}`
+		const resultRef = `sha256:${'b'.repeat(64)}`
+		const summaryRef = `sha256:${'c'.repeat(64)}`
+		const bodies = new Map<string, unknown>([[argsRef, '{"path":"README.md"}'], [resultRef, { kind: 'success', data: { content: '# Project' } }], [summaryRef, 'MATERIALIZED SUMMARY']])
+		const snapshotOverrides = new Map<string, RunSnapshotRaw>([[runId, {
+			metaText: JSON.stringify({ runId, guildPath: 'guild', benchmarkPath: 'bench', task: 'task for v2 flow', status: 'success', startTime: '2026-01-01T00:00:00.000Z', endTime: '2026-01-01T00:01:00.000Z' }),
+			logText: [
+				JSON.stringify({ timestamp: '2026-01-01T00:00:01.000Z', type: 'role_start', payload: { role: 'coder', roleId: 'coder:1', callId: 'role:coder:1', depth: 0, task: 'do the work' } }),
+				JSON.stringify({ timestamp: '2026-01-01T00:00:02.000Z', type: 'tool_call', payload: { role: 'coder', tool: 'read_file', callId: 'tool:read_file:1', parentCallId: 'role:coder:1' }, bodyRefs: { arguments: argsRef } }),
+				JSON.stringify({ timestamp: '2026-01-01T00:00:03.000Z', type: 'tool_result', payload: { role: 'coder', tool: 'read_file', callId: 'tool:read_file:1', kind: 'success' }, bodyRefs: { result: resultRef } }),
+				JSON.stringify({ timestamp: '2026-01-01T00:00:04.000Z', type: 'role_finished', payload: { role: 'coder', callId: 'role:coder:1', depth: 0, status: 'success' }, bodyRefs: { summary: summaryRef } }),
+			].join('\n'),
+		}]])
+		let materializeCalls = 0
+		const { handler } = createHandlerHarness({
+			snapshotOverrides,
+			materializeRunLogEventForDisplay: (_runId, event) => {
+				materializeCalls++
+				return materializeEventForDisplay(event, (ref) => {
+					if (!bodies.has(ref)) throw new Error(`missing body ${ref}`)
+					return bodies.get(ref)
+				})
+			},
+		})
+
+		materializeCalls = 0
+		const base = await handler(get(`/api/runs/${runId}/flow`))
+		expect(base.status).toBe(200)
+		expect(materializeCalls).toBe(0)
+
+		const toolDetail = await (await handler(get(`/api/runs/${runId}/flow?operation=op-2`))).json()
+		expect(toolDetail.details).toContain('README.md')
+		const resultDetail = await (await handler(get(`/api/runs/${runId}/flow?operation=op-3`))).json()
+		expect(resultDetail.details).toContain('# Project')
+		const summaryDetail = await (await handler(get(`/api/runs/${runId}/flow?operation=op-4`))).json()
+		expect(summaryDetail.details).toBe('MATERIALIZED SUMMARY')
+	})
+
+
 })
 
 describe('GET /api/run/flow alias', () => {
@@ -3787,6 +4073,7 @@ describe('provider failure detail exposure', () => {
 			readLogText: () => raw.logText,
 			readLogStat: () => ({ size: Buffer.byteLength(raw.logText, 'utf8'), mtimeMs: 1 }),
 			readRunMetaText: () => raw.metaText,
+			materializeRunLogEvent: (_runId, event) => event,
 		})
 		const journalRead = journalStore.read(runId)
 		const core = createTaskThreadCoreReader({

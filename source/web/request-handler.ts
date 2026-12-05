@@ -2,19 +2,19 @@ import type { DeletePauseRequest, ListRunIds, ProjectSettings, ReadProjectSettin
 import type { HealthView } from '../executor/index.js'
 import { operatorPauseFromRequestedAt, type OperatorPauseChannel } from '../executor/operator-pause.js'
 import { isRunIdShape } from '../executor/run-id.js'
-import type { DeploymentConfig, EffortLevel, GuildConfig, InvolvementLevel, LogLevel, ToolManifest } from '../executor/types.js'
+import type { DeploymentConfig, EffortLevel, GuildConfig, InvolvementLevel, LogEvent, LogLevel, ToolManifest } from '../executor/types.js'
 import { isEffortLevel, isInvolvementLevel, isLogLevel, isObject, isTerminalRunStatus } from '../executor/validation.js'
 import type { QueueItemView, QueueMutationOutcome, TaskQueueModule } from '../executor/queue/index.js'
 import type { RunState } from '../executor/run-state.js'
 import type { ReadWriteCapableStartedById, ResumeErroredOrSuspendedRun, RunSubmission } from '../executor/run-submission.js'
 import { formatLogAsText, formatLogDetailSections } from '../run-log/format/index.js'
-import { filterLogEventsForInstance, foldLlmCallSent, paginateLogEvents } from '../run-log/window/index.js'
-import { parseRunMeta } from '../run-log/index.js'
-import { renderConfig, renderProjectSettings, renderPendingQuestions, renderRunView } from './render.js'
+import { filterLogEventsForInstance, foldLlmCallSent, roleLifecycleEventsForScope, withoutProviderFailureDetail } from '../run-log/window/index.js'
+import { parseLogEvents, parseRunMeta, type RunSnapshot } from '../run-log/index.js'
+import { materializeRunViewSnapshot, renderConfig, renderProjectSettings, renderPendingQuestions, renderRunView } from './render.js'
 import type { BuildInfo } from './build-info.js'
 import type { ReadRunListSummary } from './run-list-cache.js'
 import type { RunDiagnostics } from './run-diagnostics.js'
-import { deriveInteractionModel, deriveInteractionOperationDetail } from './interaction-model-adapter.js'
+import { deriveInteractionModel, deriveInteractionOperationDetail, materializeFlowControlEvents } from './interaction-model-adapter.js'
 import type { FlowFeedResponder } from './static/ts/flow-feed/index.js'
 import type { RunListFeedResponder } from './static/ts/run-list-feed/index.js'
 import { DEMO_SCENARIOS, deriveDemoFrameModel, deriveDemoFrameOperationDetail, findDemoScenario } from './demo-fixtures.js'
@@ -27,7 +27,7 @@ import type { TaskThreadPageRequest, TaskThreadReaderResult, TaskThreadSummarySn
 // fetches 50 rows, and no single request may be tricked (or misconfigured) into serializing the
 // whole run — the payloads alone can be multi-megabyte, which is exactly what the cap bounds.
 const LOG_WINDOW_DEFAULT_LIMIT = 50
-const LOG_WINDOW_MAX_LIMIT = 500
+const LOG_WINDOW_MAX_LIMIT = 200
 
 export interface RequestHandlerConfig {
 	guildConfig: GuildConfig
@@ -36,6 +36,9 @@ export interface RequestHandlerConfig {
 	runState: RunState
 	runSubmission: RunSubmission
 	readRunSnapshot: ReadRunSnapshot
+	readRunLogAgentText: (runId: string, roleId: string) => string | null
+	readAgentIndexEvents: (runId: string) => LogEvent[] | null
+	createRunLogDisplayMaterializer: (runId: string) => (event: LogEvent) => LogEvent
 	readRunMetaById: ReadRunMetaById
 	readRunListSummary: ReadRunListSummary
 	readRunPlanById: ReadRunPlanById
@@ -111,18 +114,18 @@ function jsonNoStore(payload: unknown, status = 200): Response {
 	})
 }
 
-function handleActiveRun(readRunSnapshot: ReadRunSnapshot, readRunSnapshotStats: ReadRunSnapshotStats, readRunPlanById: ReadRunPlanById, runCheckpointExists: RunCheckpointExists, readHealth: () => HealthView, runSubmission: RunSubmission, runState: RunState): Response {
+function handleActiveRun(readRunSnapshot: ReadRunSnapshot, readRunSnapshotStats: ReadRunSnapshotStats, readRunPlanById: ReadRunPlanById, runCheckpointExists: RunCheckpointExists, readHealth: () => HealthView, runSubmission: RunSubmission, runState: RunState, createRunLogDisplayMaterializer: (runId: string) => (event: LogEvent) => LogEvent): Response {
 	const runId = runSubmission.lastRunId()
 	if (runId === undefined) return json({ ok: false, error: 'no_run' }, 404)
-	const view = runViewFor(readRunSnapshot, readRunSnapshotStats, readRunPlanById, runCheckpointExists, readHealth, runId)
+	const view = runViewFor(readRunSnapshot, readRunSnapshotStats, readRunPlanById, runCheckpointExists, readHealth, runId, createRunLogDisplayMaterializer)
 	if (view === null) return json({ ok: false, error: 'not_found' }, 404)
 	return json({ ...view, interruptPending: runState.interruptPending() })
 }
 
-function handleActiveRunFlow(readRunSnapshot: ReadRunSnapshot, readRunSnapshotStats: ReadRunSnapshotStats, flowFeedResponder: FlowFeedResponder, runSubmission: RunSubmission, query: URLSearchParams): Response {
+function handleActiveRunFlow(readRunSnapshot: ReadRunSnapshot, readRunSnapshotStats: ReadRunSnapshotStats, flowFeedResponder: FlowFeedResponder, runSubmission: RunSubmission, query: URLSearchParams, dependencies: RunLogDependencies): Response {
 	const runId = runSubmission.lastRunId()
 	if (runId === undefined) return json({ ok: false, error: 'no_run' }, 404)
-	return runFlowPage(readRunSnapshot, readRunSnapshotStats, flowFeedResponder, runId, query)
+	return runFlowPage(readRunSnapshot, readRunSnapshotStats, flowFeedResponder, runId, query, dependencies)
 }
 
 function handleGetRunByIdVersioned(request: Request, runId: string, dependencies: {
@@ -132,6 +135,7 @@ function handleGetRunByIdVersioned(request: Request, runId: string, dependencies
 	runState: RunState
 	activeRunId: () => string | undefined
 	readRunSnapshot: ReadRunSnapshot
+	createRunLogDisplayMaterializer: (runId: string) => (event: LogEvent) => LogEvent
 	readHealth: () => HealthView
 }): Response {
 	const inputs = gatherRunViewInputs(dependencies, runId)
@@ -148,25 +152,90 @@ function handleRunDiagnostics(readRunDiagnostics: (runId: string) => RunDiagnost
 	return jsonNoStore(diagnostics)
 }
 
-function runLogPage(readRunSnapshot: ReadRunSnapshot, readRunSnapshotStats: ReadRunSnapshotStats, runId: string, query: URLSearchParams): Response {
+interface LogWindowEntry {
+	index: number
+	event: LogEvent
+}
+
+interface RunLogDependencies {
+	readRunLogAgentText: (runId: string, roleId: string) => string | null
+	readAgentIndexEvents: (runId: string) => LogEvent[] | null
+	createRunLogDisplayMaterializer: (runId: string) => (event: LogEvent) => LogEvent
+}
+
+function agentLogEvents(dependencies: RunLogDependencies, runId: string, roleId: string): LogEvent[] | null {
+	const text = dependencies.readRunLogAgentText(runId, roleId)
+	return text === null ? null : parseLogEvents(text)
+}
+
+function globalEventIndex(event: LogEvent, fallback: number): number {
+	return event.seq ?? fallback
+}
+
+function mergeScopedEvents(agentEvents: LogEvent[], lifecycleEvents: LogEvent[]): LogWindowEntry[] {
+	const byKey = new Map<string, { event: LogEvent; order: number }>()
+	let order = 0
+	for (const event of [...agentEvents.map(withoutProviderFailureDetail), ...lifecycleEvents]) {
+		const key = event.seq !== undefined ? `seq:${event.seq}` : JSON.stringify(event)
+		if (!byKey.has(key)) byKey.set(key, { event, order })
+		order++
+	}
+	return [...byKey.values()]
+		.sort((left, right) => {
+			if (left.event.seq !== undefined && right.event.seq !== undefined) return left.event.seq - right.event.seq
+			if (left.event.timestamp < right.event.timestamp) return -1
+			if (left.event.timestamp > right.event.timestamp) return 1
+			return left.order - right.order
+		})
+		.map((entry, position) => ({ index: globalEventIndex(entry.event, position), event: entry.event }))
+}
+
+function windowEntriesFor(dependencies: RunLogDependencies, runId: string, snapshot: RunSnapshot, instanceParam: string | null): LogWindowEntry[] {
+	if (instanceParam !== null && instanceParam !== '') {
+		const agentEvents = agentLogEvents(dependencies, runId, instanceParam)
+		if (agentEvents !== null) {
+			const indexEvents = dependencies.readAgentIndexEvents(runId) ?? []
+			const lifecycleEvents = roleLifecycleEventsForScope(indexEvents, instanceParam) ?? []
+			return mergeScopedEvents(agentEvents, lifecycleEvents)
+		}
+		return filterLogEventsForInstance(snapshot.logEvents, instanceParam).map((entry) => ({ index: globalEventIndex(entry.event, entry.index), event: entry.event }))
+	}
+	return snapshot.logEvents.map((event, index) => ({ index: globalEventIndex(event, index), event }))
+}
+
+function arrayIndexForGlobalIndex(events: LogEvent[], target: number): number | undefined {
+	const direct = events[target]
+	if (direct !== undefined && (direct.seq === undefined || direct.seq === target)) return target
+	const index = events.findIndex((event) => event.seq === target)
+	return index === -1 ? undefined : index
+}
+
+function displayEntry(materializeEvent: (event: LogEvent) => LogEvent, entry: LogWindowEntry): { index: number; timestamp: string; type: string; payload: unknown } {
+	const event = materializeEvent(entry.event)
+	return { index: entry.index, timestamp: event.timestamp, type: event.type, payload: event.payload }
+}
+
+function runLogPage(readRunSnapshot: ReadRunSnapshot, readRunSnapshotStats: ReadRunSnapshotStats, runId: string, query: URLSearchParams, dependencies: RunLogDependencies): Response {
 	if (!isKnownRun(readRunSnapshotStats, runId)) return json({ ok: false, error: 'not_found' }, 404)
 	const snapshot = readRunSnapshot(runId)
-	const events = snapshot.logEvents
 	const offset = parseNonNegativeInt(query.get('offset'), 0)
 	const limit = Math.min(parseNonNegativeInt(query.get('limit'), LOG_WINDOW_DEFAULT_LIMIT), LOG_WINDOW_MAX_LIMIT)
-	// ?detail=<index> serves one event's paired detail sections (the sent/received/arguments/result bodies) on demand, so a client renders a row's raw view without the window shipping every body. The index is the event's log-wide position — the same identity the window rows and the run view's recentLog carry. An llm_call event carries only its conversation slice (the delta protocol), so the fold reconstructs the full conversation server-side and the raw-detail view is identical for delta and full-snapshot logs.
+	const instanceParam = query.get('instance')
+	const materializeEvent = dependencies.createRunLogDisplayMaterializer(runId)
+	const entries = windowEntriesFor(dependencies, runId, snapshot, instanceParam)
+	// ?detail=<index> always addresses the global log-wide seq/index from the run-level stream. An instance query is only a display hint and never changes the index space.
 	const detailParam = query.get('detail')
 	if (detailParam !== null) {
 		const detailIndex = parseStrictNonNegativeInt(detailParam)
 		if (detailIndex === undefined) return json({ ok: false, error: 'not_found' }, 404)
-		const event = events[detailIndex]
-		if (event === undefined) return json({ ok: false, error: 'not_found' }, 404)
-		return json({ index: detailIndex, detailSections: formatLogDetailSections(foldLlmCallSent(events, detailIndex)) })
+		const arrayIndex = arrayIndexForGlobalIndex(snapshot.logEvents, detailIndex)
+		if (arrayIndex === undefined) return json({ ok: false, error: 'not_found' }, 404)
+		return json({ index: detailIndex, detailSections: formatLogDetailSections(foldLlmCallSent(snapshot.logEvents, arrayIndex, materializeEvent)) })
 	}
-	// ?format=text renders the requested page as plain text with a download disposition, so export reuses the server-side formatter rather than duplicating it in the client.
+	// ?format=text renders the selected page as plain text with a download disposition, materializing only that page.
 	if (query.get('format') === 'text') {
-		const page = paginateLogEvents(events, { offset, limit })
-		return new Response(formatLogAsText(page.events), {
+		const pageEvents = entries.slice(offset, offset + limit).map((entry) => materializeEvent(entry.event))
+		return new Response(formatLogAsText(pageEvents), {
 			headers: {
 				'content-type': 'text/plain; charset=utf-8',
 				'cache-control': 'no-store',
@@ -174,15 +243,8 @@ function runLogPage(readRunSnapshot: ReadRunSnapshot, readRunSnapshotStats: Read
 			},
 		})
 	}
-	// ?instance=<roleId> scopes the window to one agent instance (the inspector modal's per-instance transcript): the filter keeps the instance's turns, its own lifecycle, and its ancestors' lifecycle (see filterLogEventsForInstance), and the offset/limit window then pages the FILTERED sequence — so `total` is the filtered count while every row keeps its log-wide `index` (the identity the client stitches pages and addresses detail links by). An absent or empty instance serves the unfiltered window; an id that names nothing yields an empty 200 rather than a 404, so a stale client scope renders an empty transcript instead of an error. `?detail=` and `?format=text` ignore the filter on purpose: detail is addressed by log-global index (its fold needs the full log's slice chain) and the text export is run-wide.
-	const instanceParam = query.get('instance')
-	if (instanceParam !== null && instanceParam !== '') {
-		const filtered = filterLogEventsForInstance(events, instanceParam)
-		const filteredPage = offset >= filtered.length ? [] : filtered.slice(offset, offset + limit)
-		return json({ runId, total: filtered.length, offset, limit, events: filteredPage.map((entry) => ({ index: entry.index, timestamp: entry.event.timestamp, type: entry.event.type, payload: entry.event.payload })) })
-	}
-	const page = paginateLogEvents(events, { offset, limit })
-	return json({ runId, total: page.total, offset: page.offset, limit: page.limit, events: page.events.map((event, position) => ({ index: offset + position, timestamp: event.timestamp, type: event.type, payload: event.payload })) })
+	const page = entries.slice(offset, offset + limit).map((entry) => displayEntry(materializeEvent, entry))
+	return json({ runId, total: entries.length, offset, limit, events: page })
 }
 
 function parseNonNegativeInt(value: string | null, defaultValue: number): number {
@@ -221,22 +283,25 @@ function decodePathSegment(segment: string): string | undefined {
 // The model is JSON (identifiers, counters, costs as values; no detail bodies); the client renders operation details only through the on-demand variant below and its sanitized Markdown pipeline, so the server does not sanitize — it must not serve pre-rendered HTML that would bypass the client's sanitization.
 // The base route ships an entity-diff frame (unchanged/delta/snapshot) keyed off the client's `have` revision, so a steady poll transfers only the changed entities; an absent or unknown `have` yields a snapshot. The frame replaces the base route's ETag/304.
 // ?operation=<id> serves that single operation's details markdown instead of the whole model: the derive is the same O(N) walk, but only one detail string is formatted and shipped, so a hover costs a tiny response while the polled model carries none. `operation` wins over `have`; the two are mutually exclusive.
-function runFlowPage(readRunSnapshot: ReadRunSnapshot, readRunSnapshotStats: ReadRunSnapshotStats, flowFeedResponder: FlowFeedResponder, runId: string, query: URLSearchParams): Response {
+function runFlowPage(readRunSnapshot: ReadRunSnapshot, readRunSnapshotStats: ReadRunSnapshotStats, flowFeedResponder: FlowFeedResponder, runId: string, query: URLSearchParams, dependencies: RunLogDependencies): Response {
 	if (!isKnownRun(readRunSnapshotStats, runId)) return json({ ok: false, error: 'not_found' }, 404)
 	const snapshot = readRunSnapshot(runId)
+	const materializeEvent = dependencies.createRunLogDisplayMaterializer(runId)
 	const operationId = query.get('operation')
 	if (operationId !== null) {
-		const detail = deriveInteractionOperationDetail(snapshot, operationId)
+		const detail = deriveInteractionOperationDetail(snapshot, operationId, materializeEvent)
 		if (detail === null) return json({ ok: false, error: 'not_found' }, 404)
 		return json(detail)
 	}
-	return jsonNoStore(flowFeedResponder(runId, deriveInteractionModel(snapshot), query.get('have')))
+	const flowSnapshot = materializeFlowControlEvents(snapshot, materializeEvent)
+	return jsonNoStore(flowFeedResponder(runId, deriveInteractionModel(flowSnapshot), query.get('have')))
 }
 
 function handleGetRunFlowVersioned(request: Request, runId: string, query: URLSearchParams, dependencies: {
 	readRunSnapshotStats: ReadRunSnapshotStats
 	readRunSnapshot: ReadRunSnapshot
 	flowFeedResponder: FlowFeedResponder
+	createRunLogDisplayMaterializer: (runId: string) => (event: LogEvent) => LogEvent
 }): Response {
 	// The operation discriminator is folded into the version inputs, so each operation detail derives its own token and the match check below is safe before the operation is resolved: a token for a detail that was never served (a nonexistent id) is never issued.
 	const operationId = query.get('operation')
@@ -253,9 +318,9 @@ function handleGetRunFlowVersioned(request: Request, runId: string, query: URLSe
 	return jsonNoStore(dependencies.flowFeedResponder(runId, buildFlowModel(inputs, dependencies), query.get('have')))
 }
 
-function runViewFor(readRunSnapshot: ReadRunSnapshot, readRunSnapshotStats: ReadRunSnapshotStats, readRunPlanById: ReadRunPlanById, runCheckpointExists: RunCheckpointExists, readHealth: () => HealthView, runId: string): ReturnType<typeof renderRunView> | null {
+function runViewFor(readRunSnapshot: ReadRunSnapshot, readRunSnapshotStats: ReadRunSnapshotStats, readRunPlanById: ReadRunPlanById, runCheckpointExists: RunCheckpointExists, readHealth: () => HealthView, runId: string, createRunLogDisplayMaterializer: (runId: string) => (event: LogEvent) => LogEvent): ReturnType<typeof renderRunView> | null {
 	if (!isKnownRun(readRunSnapshotStats, runId)) return null
-	const snapshot = readRunSnapshot(runId)
+	const snapshot = materializeRunViewSnapshot(readRunSnapshot(runId), createRunLogDisplayMaterializer(runId))
 	// The plan is read per request rather than riding the snapshot cache: it is a separate document the run may gain mid-flight, and the file is small enough that re-reading is free.
 	return renderRunView(snapshot, { maxLogLines: MAX_LOG_LINES, plan: readRunPlanById(runId), checkpointExists: runCheckpointExists(runId), providerHealth: readHealth() })
 }
@@ -283,6 +348,11 @@ function handleDemoScenarios(): Response {
 		return { id: scenario.id, label: scenario.label, frameCount: scenario.events.length, participants: lastFrame.participants }
 	})
 	return json(manifests)
+}
+
+function isSafeRunRouteId(runId: string): boolean {
+	if (isRunIdShape(runId)) return true
+	return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runId)
 }
 
 function isKnownRun(readRunSnapshotStats: ReadRunSnapshotStats, runId: string): boolean {
@@ -572,6 +642,9 @@ export function createRequestHandler(config: RequestHandlerConfig, serveStatic: 
 	const runState = config.runState
 	const runSubmission = config.runSubmission
 	const readRunSnapshot = config.readRunSnapshot
+	const readRunLogAgentText = config.readRunLogAgentText
+	const readAgentIndexEvents = config.readAgentIndexEvents
+	const createRunLogDisplayMaterializer = config.createRunLogDisplayMaterializer
 	const readRunMetaById = config.readRunMetaById
 	const readRunListSummary = config.readRunListSummary
 	const readRunPlanById = config.readRunPlanById
@@ -594,9 +667,11 @@ export function createRequestHandler(config: RequestHandlerConfig, serveStatic: 
 	const readWriteCapableStartedById = config.readWriteCapableStartedById
 
 	// The leaf set the two versioned poll endpoints share; each named handler accepts the subset it directly uses, so the superset is assignable structurally.
+	const logDependencies = { readRunLogAgentText, readAgentIndexEvents, createRunLogDisplayMaterializer }
 	const versionedDependencies = {
 		readRunSnapshot,
 		readRunSnapshotStats,
+		createRunLogDisplayMaterializer,
 		readRunPlanById,
 		runCheckpointExists,
 		runState,
@@ -622,8 +697,8 @@ export function createRequestHandler(config: RequestHandlerConfig, serveStatic: 
 			if (pathname === '/api/health') return jsonNoStore(readHealth())
 			if (pathname === '/api/queue') return handleGetQueue(taskQueue, readRunMetaById, readWriteCapableStartedById)
 			if (pathname === '/api/settings') return handleGetSettings(readProjectSettings)
-			if (pathname === '/api/run/flow') return handleActiveRunFlow(readRunSnapshot, readRunSnapshotStats, flowFeedResponder, runSubmission, url.searchParams)
-			if (pathname === '/api/run') return handleActiveRun(readRunSnapshot, readRunSnapshotStats, readRunPlanById, runCheckpointExists, readHealth, runSubmission, runState)
+			if (pathname === '/api/run/flow') return handleActiveRunFlow(readRunSnapshot, readRunSnapshotStats, flowFeedResponder, runSubmission, url.searchParams, logDependencies)
+			if (pathname === '/api/run') return handleActiveRun(readRunSnapshot, readRunSnapshotStats, readRunPlanById, runCheckpointExists, readHealth, runSubmission, runState, createRunLogDisplayMaterializer)
 			if (pathname === '/api/runs') return handleListRuns(url.searchParams, runListDependencies)
 			if (pathname.startsWith('/api/runs/')) {
 				const rest = decodePathSegment(pathname.slice('/api/runs/'.length))
@@ -637,7 +712,8 @@ export function createRequestHandler(config: RequestHandlerConfig, serveStatic: 
 					const suffix = rest.slice(slashIndex + 1)
 					const runId = rest.slice(0, slashIndex)
 					if (runId !== '') {
-						if (suffix === 'log') return runLogPage(readRunSnapshot, readRunSnapshotStats, runId, url.searchParams)
+						if ((suffix === 'log' || suffix === 'flow') && !isSafeRunRouteId(runId)) return json({ ok: false, error: 'not_found' }, 404)
+						if (suffix === 'log') return runLogPage(readRunSnapshot, readRunSnapshotStats, runId, url.searchParams, logDependencies)
 						if (suffix === 'flow') return handleGetRunFlowVersioned(request, runId, url.searchParams, versionedDependencies)
 						if (suffix === 'diagnostics') return handleRunDiagnostics(readRunDiagnostics, runId)
 						if (suffix === 'thread') {

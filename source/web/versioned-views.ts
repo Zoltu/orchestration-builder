@@ -3,9 +3,10 @@
 import type { ReadRunPlanById, ReadRunSnapshotStats, RunCheckpointExists } from '../executor/persistence.js'
 import type { RunState } from '../executor/run-state.js'
 import type { HealthView } from '../executor/index.js'
+import type { LogEvent } from '../executor/types.js'
 import type { InteractionModel, InteractionOperationDetail } from './interaction-model-adapter.js'
-import { deriveInteractionModel, deriveInteractionOperationDetail } from './interaction-model-adapter.js'
-import { renderRunView, type RunView } from './render.js'
+import { deriveInteractionModel, deriveInteractionOperationDetail, materializeFlowControlEvents } from './interaction-model-adapter.js'
+import { materializeRunViewSnapshot, renderRunView, type RunView } from './render.js'
 import type { ReadRunSnapshot } from './snapshot-cache.js'
 
 // The run view's recent-log window: the polled payload carries only the tail, and the full log is reachable through the window endpoint.
@@ -54,8 +55,9 @@ export function gatherRunViewInputs(
 	}
 }
 
-export function buildRunView(inputs: RunViewInputs, dependencies: { readRunSnapshot: ReadRunSnapshot }): RunViewWithInterrupt {
-	const view = renderRunView(dependencies.readRunSnapshot(inputs.runId), { maxLogLines: MAX_LOG_LINES, plan: inputs.plan, checkpointExists: inputs.checkpointExists, providerHealth: inputs.providerHealth })
+export function buildRunView(inputs: RunViewInputs, dependencies: { readRunSnapshot: ReadRunSnapshot, createRunLogDisplayMaterializer: (runId: string) => (event: LogEvent) => LogEvent }): RunViewWithInterrupt {
+	const snapshot = materializeRunViewSnapshot(dependencies.readRunSnapshot(inputs.runId), dependencies.createRunLogDisplayMaterializer(inputs.runId))
+	const view = renderRunView(snapshot, { maxLogLines: MAX_LOG_LINES, plan: inputs.plan, checkpointExists: inputs.checkpointExists, providerHealth: inputs.providerHealth })
 	return { ...view, interruptPending: inputs.interruptPending }
 }
 
@@ -68,11 +70,13 @@ export function gatherFlowInputs(dependencies: { readRunSnapshotStats: ReadRunSn
 	return { runId, operationId, snapshotStats }
 }
 
-export function buildFlowModel(inputs: FlowInputs, dependencies: { readRunSnapshot: ReadRunSnapshot }): InteractionModel {
-	return deriveInteractionModel(dependencies.readRunSnapshot(inputs.runId))
+export function buildFlowModel(inputs: FlowInputs, dependencies: { readRunSnapshot: ReadRunSnapshot, createRunLogDisplayMaterializer: (runId: string) => (event: LogEvent) => LogEvent }): InteractionModel {
+	const snapshot = materializeFlowControlEvents(dependencies.readRunSnapshot(inputs.runId), dependencies.createRunLogDisplayMaterializer(inputs.runId))
+	return deriveInteractionModel(snapshot)
 }
 
-export function buildFlowOperationDetail(inputs: FlowInputs, dependencies: { readRunSnapshot: ReadRunSnapshot }): InteractionOperationDetail | null {
+export function buildFlowOperationDetail(inputs: FlowInputs, dependencies: { readRunSnapshot: ReadRunSnapshot, createRunLogDisplayMaterializer: (runId: string) => (event: LogEvent) => LogEvent }): InteractionOperationDetail | null {
 	if (inputs.operationId === null) return null
-	return deriveInteractionOperationDetail(dependencies.readRunSnapshot(inputs.runId), inputs.operationId)
+	const materialize = dependencies.createRunLogDisplayMaterializer(inputs.runId)
+	return deriveInteractionOperationDetail(dependencies.readRunSnapshot(inputs.runId), inputs.operationId, materialize)
 }

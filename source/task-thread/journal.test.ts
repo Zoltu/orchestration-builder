@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import type { LogEvent } from '../executor/types.js'
 import {
 	buildThreadJournalFromLog,
+	buildThreadJournalFromLogMaterialized,
 	parseThreadJournal,
 	planThreadJournalAppend,
 	serializeThreadJournalCursorLine,
@@ -220,6 +221,25 @@ describe('buildThreadJournalFromLog', () => {
 	})
 })
 
+describe('buildThreadJournalFromLogMaterialized', () => {
+	test('materializes selected ask/answer events before journal projection', () => {
+		const questionRef = `sha256:${'1'.repeat(64)}`
+		const answerRef = `sha256:${'2'.repeat(64)}`
+		const ask = { timestamp: T0, type: 'ask_human', payload: { id: 'q1' }, bodyRefs: { question: questionRef } }
+		const answer = { timestamp: T1, type: 'human_answer', payload: { id: 'q1' }, bodyRefs: { answer: answerRef } }
+		const logText = `${JSON.stringify(ask)}\n${JSON.stringify(answer)}\n`
+		const built = buildThreadJournalFromLogMaterialized(logText, stat(Buffer.byteLength(logText, 'utf8')), (event) => {
+			if (event.type === 'ask_human') return { ...event, payload: { id: 'q1', question: 'LARGE QUESTION' } }
+			if (event.type === 'human_answer') return { ...event, payload: { id: 'q1', answer: 'LARGE ANSWER' } }
+			return event
+		})
+		const parsed = parseThreadJournal(built)
+		expect(parsed.valid).toBe(true)
+		expect(parsed.events[0]?.payload).toEqual({ id: 'q1', question: 'LARGE QUESTION' })
+		expect(parsed.events[1]?.payload).toEqual({ id: 'q1', answer: 'LARGE ANSWER' })
+	})
+})
+
 describe('planThreadJournalAppend', () => {
 	const ask = event('ask_human', { id: 'q1', question: 'why?' }, T0)
 	const answer = event('human_answer', { id: 'q1', answer: 'because' }, T1)
@@ -230,7 +250,7 @@ describe('planThreadJournalAppend', () => {
 		const existing = journalText([{ sourceOffset: askEnd, event: ask }], stat(askEnd))
 		const logText = `${logLine(ask)}\n${logLine(answer)}\n`
 		const logStat = stat(Buffer.byteLength(logText, 'utf8'))
-		const plan = planThreadJournalAppend({ exists: true, endsWithNewline: true }, () => logText, logStat, answer)
+		const plan = planThreadJournalAppend({ exists: true, endsWithNewline: true }, () => logText, logStat, answer, (event) => event)
 		expect(plan.kind).toBe('append')
 		if (plan.kind !== 'append') throw new Error('expected an append plan')
 		const parsed = parseThreadJournal(existing + plan.text)
@@ -242,7 +262,7 @@ describe('planThreadJournalAppend', () => {
 	test('creates the header when the journal is missing', () => {
 		const logText = `${logLine(ask)}\n${logLine(answer)}\n`
 		const logStat = stat(Buffer.byteLength(logText, 'utf8'))
-		const plan = planThreadJournalAppend({ exists: false, endsWithNewline: false }, () => logText, logStat, answer)
+		const plan = planThreadJournalAppend({ exists: false, endsWithNewline: false }, () => logText, logStat, answer, (event) => event)
 		expect(plan.kind).toBe('append')
 		if (plan.kind !== 'append') throw new Error('expected an append plan')
 		const parsed = parseThreadJournal(plan.text)
@@ -253,7 +273,7 @@ describe('planThreadJournalAppend', () => {
 	test('rewrites instead of appending after a torn cursor', () => {
 		const logText = `${logLine(ask)}\n${logLine(answer)}\n`
 		const logStat = stat(Buffer.byteLength(logText, 'utf8'))
-		const plan = planThreadJournalAppend({ exists: true, endsWithNewline: false }, () => logText, logStat, answer)
+		const plan = planThreadJournalAppend({ exists: true, endsWithNewline: false }, () => logText, logStat, answer, (event) => event)
 		expect(plan.kind).toBe('rewrite')
 		if (plan.kind !== 'rewrite') throw new Error('expected a rewrite plan')
 		const parsed = parseThreadJournal(plan.text)
@@ -265,7 +285,7 @@ describe('planThreadJournalAppend', () => {
 	test('rewrites instead of appending after a torn event without duplicating it', () => {
 		const logText = `${logLine(ask)}\n${logLine(terminated)}\n`
 		const logStat = stat(Buffer.byteLength(logText, 'utf8'))
-		const plan = planThreadJournalAppend({ exists: true, endsWithNewline: false }, () => logText, logStat, terminated)
+		const plan = planThreadJournalAppend({ exists: true, endsWithNewline: false }, () => logText, logStat, terminated, (event) => event)
 		expect(plan.kind).toBe('rewrite')
 		if (plan.kind !== 'rewrite') throw new Error('expected a rewrite plan')
 		const parsed = parseThreadJournal(plan.text)

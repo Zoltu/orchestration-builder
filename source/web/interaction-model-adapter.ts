@@ -11,11 +11,12 @@ import type { InteractionModel, Operation, OperationOutcome, Participant, Partic
 
 export type { InteractionModel }
 
-// The unformatted detail material an operation carries, recorded during the walk and formatted only when a details request names the operation (deriveInteractionOperationDetail). Tool arguments/results can be multi-megabyte, so formatting them per poll for every operation would dominate the flow endpoint's cost; the raw source is a reference the poll never serializes.
+// The unformatted detail material an operation carries, recorded during the walk as a source event index and field. The base poll never materializes the event; a detail request materializes only that event before formatting it.
+type TextDetailField = 'task' | 'question' | 'answer' | 'summary' | 'details' | 'interrupt-message'
 type OperationDetailSource =
-	| { kind: 'text'; text: string }
-	| { kind: 'arguments'; arguments: string }
-	| { kind: 'result'; result: unknown }
+	| { kind: 'text'; eventIndex: number; field: TextDetailField }
+	| { kind: 'arguments'; eventIndex: number }
+	| { kind: 'result'; eventIndex: number }
 
 const ROOT_HUMAN_ID = 'human:root'
 const MAIN_STACK = 'main'
@@ -38,6 +39,11 @@ function stringField(payload: unknown, field: string): string | null {
 function idField(payload: unknown, field: string): string | null {
 	const value = stringField(payload, field)
 	return value === null || value === '' ? null : value
+}
+
+function hasExternalized(event: LogEvent, field: string): boolean {
+	const refs = event.bodyRefs
+	return refs !== undefined && typeof refs[field] === 'string'
 }
 
 // The full usage breakdown one usage-carrying event reports: the two reported counts plus their sum, and the cached-prompt subset (a subset of the prompt bill, not additive). A payload with neither a reported total nor a reportable prompt+completion pair has no usage; a present-but-partial usage object degrades its missing fields to 0 (endpoint-reported data), matching the run view's reader (source/run-log/payload.ts usageOf). cachedPromptTokens is null when the usage object does not report it — the backend omits the field when unreported, and that absence must survive the fold so a null is never replaced by a fabricated zero.
@@ -96,10 +102,27 @@ function formatResultValue(result: unknown): string {
 	}
 }
 
-function formatOperationDetail(source: OperationDetailSource): string {
-	if (source.kind === 'arguments') return formatArguments(source.arguments)
-	if (source.kind === 'result') return formatResultValue(source.result)
-	return source.text
+function formatOperationDetail(source: OperationDetailSource, snapshot: RunSnapshot, materializeEvent?: (event: LogEvent) => LogEvent): string | null {
+	const rawEvent = snapshot.logEvents[source.eventIndex]
+	if (rawEvent === undefined) return null
+	const event = materializeEvent === undefined ? rawEvent : materializeEvent(rawEvent)
+	const payload = event.payload
+	if (source.kind === 'arguments') {
+		const argumentsValue = stringField(payload, 'arguments')
+		return argumentsValue === null ? null : formatArguments(argumentsValue)
+	}
+	if (source.kind === 'result') {
+		const resultValue = isObject(payload) ? payload['result'] : undefined
+		return resultValue === null || resultValue === undefined ? null : formatResultValue(resultValue)
+	}
+	if (source.field === 'interrupt-message') return stringField(payload, 'message')
+	if (source.field === 'question') {
+		const question = stringField(payload, 'question')
+		if (question === null) return null
+		const context = stringField(payload, 'context')
+		return context === null ? question : `${question}\n\n*Context: ${context}*`
+	}
+	return stringField(payload, source.field)
 }
 
 interface OpenCallRecord {
@@ -240,6 +263,7 @@ function deriveIdentityModel(snapshot: RunSnapshot): DerivedModel {
 	const stackRecords: StackRecord[] = [{ id: MAIN_STACK, root: ROOT_HUMAN_ID }]
 	const invocations = new Map<string, IdentityInvocation>()
 	let pendingInquiryMessage: string | null = null
+let pendingInquiryMessageIndex: number | null = null
 
 	const idCounters = new Map<string, number>()
 	function nextId(key: string): number {
@@ -493,7 +517,9 @@ function deriveIdentityModel(snapshot: RunSnapshot): DerivedModel {
 		if (usage.cachedPromptTokens !== null) record.cachedPromptTokens = (record.cachedPromptTokens ?? 0) + usage.cachedPromptTokens
 	}
 
-	for (const event of snapshot.logEvents) {
+	for (let eventIndex = 0; eventIndex < snapshot.logEvents.length; eventIndex += 1) {
+		const event = snapshot.logEvents[eventIndex]
+		if (event === undefined) continue
 		switch (event.type) {
 			case 'role_start': {
 				const role = stringField(event.payload, 'role')
@@ -508,10 +534,13 @@ function deriveIdentityModel(snapshot: RunSnapshot): DerivedModel {
 				const parentCallId = idField(event.payload, 'parentCallId')
 				if (depth !== null && depth > 0 && parentCallId === null) break
 				const task = stringField(event.payload, 'task')
-				const detailText = pendingInquiryMessage ?? task
+				const detailSource: OperationDetailSource | null = pendingInquiryMessageIndex !== null
+					? { kind: 'text', eventIndex: pendingInquiryMessageIndex, field: 'interrupt-message' }
+					: task === null && !hasExternalized(event, 'task') ? null : { kind: 'text', eventIndex, field: 'task' }
 				pendingInquiryMessage = null
+				pendingInquiryMessageIndex = null
 				addParticipant(callId, role, 'role', rawRoleId)
-				startCall(event, callId, parentCallId, sourceForParent(parentCallId), callId, role, 'role', null, detailText === null ? null : { kind: 'text', text: detailText })
+				startCall(event, callId, parentCallId, sourceForParent(parentCallId), callId, role, 'role', null, detailSource)
 				break
 			}
 			case 'interrupt': {
@@ -528,10 +557,12 @@ function deriveIdentityModel(snapshot: RunSnapshot): DerivedModel {
 					addParticipant(askerId, 'human', 'human')
 					destinationId = askerId
 					pendingInquiryMessage = stringField(event.payload, 'message')
+					pendingInquiryMessageIndex = pendingInquiryMessage !== null || hasExternalized(event, 'message') ? eventIndex : null
 				} else {
 					addParticipant(callId, 'interrupt', 'interrupt')
 					destinationId = callId
 					pendingInquiryMessage = null
+					pendingInquiryMessageIndex = null
 				}
 				stackStack.push({ stackId, rootId: destinationId, openCalls: [], lingeringReturn: null })
 				stackRecords.push({ id: stackId, root: destinationId })
@@ -573,7 +604,7 @@ function deriveIdentityModel(snapshot: RunSnapshot): DerivedModel {
 					metrics: null,
 				}
 				operations.push(observeOperation)
-				if (observeDetails !== null) detailSources.set(observeOperation.id, { kind: 'text', text: observeDetails })
+				if (observeDetails !== null || hasExternalized(event, 'details')) detailSources.set(observeOperation.id, { kind: 'text', eventIndex, field: 'details' })
 				break
 			}
 			case 'terminate': {
@@ -599,7 +630,7 @@ function deriveIdentityModel(snapshot: RunSnapshot): DerivedModel {
 					metrics: null,
 				}
 				operations.push(terminateOperation)
-				if (terminateDetails !== null) detailSources.set(terminateOperation.id, { kind: 'text', text: terminateDetails })
+				if (terminateDetails !== null || hasExternalized(event, 'details')) detailSources.set(terminateOperation.id, { kind: 'text', eventIndex, field: 'details' })
 				target.record.returnTimestamp = event.timestamp
 				removeOpenRecord(target.frame, target.record)
 				break
@@ -612,7 +643,7 @@ function deriveIdentityModel(snapshot: RunSnapshot): DerivedModel {
 				const finishStatus = stringField(event.payload, 'status')
 				const summary = stringField(event.payload, 'summary')
 				const outcome: OperationOutcome = finishStatus === 'error' ? 'error' : 'success'
-				const detailSource = summary === null ? null : { kind: 'text' as const, text: summary }
+				const detailSource: OperationDetailSource | null = summary === null && !hasExternalized(event, 'summary') ? null : { kind: 'text', eventIndex, field: 'summary' }
 				const callId = idField(event.payload, 'callId')
 				if (callId === null) break
 				const invocation = invocations.get(callId)
@@ -672,7 +703,7 @@ function deriveIdentityModel(snapshot: RunSnapshot): DerivedModel {
 				if (currentFrame().openCalls.length === 0) break
 				addParticipant(callId, tool, 'tool')
 				const argumentsValue = stringField(event.payload, 'arguments')
-				startCall(event, callId, parentCallId, sourceForParent(parentCallId), callId, tool, 'tool', null, argumentsValue === null ? null : { kind: 'arguments', arguments: argumentsValue })
+				startCall(event, callId, parentCallId, sourceForParent(parentCallId), callId, tool, 'tool', null, argumentsValue === null && !hasExternalized(event, 'arguments') ? null : { kind: 'arguments', eventIndex })
 				break
 			}
 			case 'tool_result': {
@@ -683,7 +714,7 @@ function deriveIdentityModel(snapshot: RunSnapshot): DerivedModel {
 				const kind = stringField(event.payload, 'kind')
 				const outcome: OperationOutcome = kind === 'success' ? 'success' : 'error'
 				const resultValue = isObject(event.payload) ? event.payload['result'] : undefined
-				const detailSource = resultValue === null || resultValue === undefined ? null : { kind: 'result' as const, result: resultValue }
+				const detailSource: OperationDetailSource | null = (resultValue === null || resultValue === undefined) && !hasExternalized(event, 'result') ? null : { kind: 'result', eventIndex }
 				const callId = idField(event.payload, 'callId')
 				if (callId === null) break
 				const invocation = invocations.get(callId)
@@ -697,31 +728,29 @@ function deriveIdentityModel(snapshot: RunSnapshot): DerivedModel {
 			case 'ask_human': {
 				const id = stringField(event.payload, 'id')
 				const question = stringField(event.payload, 'question')
-				if (id === null || question === null) break
+				if (id === null || (question === null && !hasExternalized(event, 'question'))) break
 				if (currentFrame().openCalls.length === 0) break
 				const callId = idField(event.payload, 'callId')
 				const parentCallId = idField(event.payload, 'parentCallId')
 				if (callId === null || parentCallId === null) break
 				if (invocations.has(callId)) break
-				const context = stringField(event.payload, 'context')
 				const answererId = `human:answerer:${nextId('answerer')}`
 				addParticipant(answererId, 'human', 'human')
-				const detailText = context === null ? question : `${question}\n\n*Context: ${context}*`
-				startCall(event, callId, parentCallId, sourceForParent(parentCallId), answererId, 'human', 'human', id, { kind: 'text', text: detailText })
+				startCall(event, callId, parentCallId, sourceForParent(parentCallId), answererId, 'human', 'human', id, { kind: 'text', eventIndex, field: 'question' })
 				break
 			}
 			case 'human_answer': {
 				const id = stringField(event.payload, 'id')
 				const answer = stringField(event.payload, 'answer')
-				if (id === null || answer === null) break
+				if (id === null || (answer === null && !hasExternalized(event, 'answer'))) break
 				const callId = idField(event.payload, 'callId')
 				if (callId === null) break
 				const invocation = invocations.get(callId)
 				if (invocation !== undefined) {
-					closeInvocation(invocation, event, 'success', { kind: 'text', text: answer })
+					closeInvocation(invocation, event, 'success', { kind: 'text', eventIndex, field: 'answer' })
 					break
 				}
-				materializeTerminal(event, callId, 'human', 'human', 'success', { kind: 'text', text: answer }, id)
+				materializeTerminal(event, callId, 'human', 'human', 'success', { kind: 'text', eventIndex, field: 'answer' }, id)
 				break
 			}
 			default:
@@ -730,6 +759,19 @@ function deriveIdentityModel(snapshot: RunSnapshot): DerivedModel {
 	}
 
 	return finalizeModel(snapshot, status, participants, operations, detailSources, stackRecords, allCallRecords, allReturnRecords)
+}
+
+const FLOW_CONTROL_BODY_EVENT_TYPES: ReadonlySet<string> = new Set(['ask_human', 'interrupt', 'interrupt_resolved', 'plan_modification', 'role_start'])
+
+// The base flow model needs only control text (question/context/message/task), never tool or LLM bodies; materialize exactly those events on the poll path.
+export function materializeFlowControlEvents(snapshot: RunSnapshot, materializeEvent: (event: LogEvent) => LogEvent): RunSnapshot {
+	let changed = false
+	const logEvents = snapshot.logEvents.map((event) => {
+		if (event.bodyRefs === undefined || !FLOW_CONTROL_BODY_EVENT_TYPES.has(event.type)) return event
+		changed = true
+		return materializeEvent(event)
+	})
+	return changed ? { meta: snapshot.meta, logEvents } : snapshot
 }
 
 export function deriveInteractionModel(snapshot: RunSnapshot): InteractionModel {
@@ -747,10 +789,10 @@ export interface InteractionOperationDetail {
 // operation in the model — a stale id from a frame the poll has since replaced — which the endpoint
 // surfaces as a 404; an operation that exists but carries no detail material resolves to
 // `details: null`.
-export function deriveInteractionOperationDetail(snapshot: RunSnapshot, operationId: string): InteractionOperationDetail | null {
+export function deriveInteractionOperationDetail(snapshot: RunSnapshot, operationId: string, materializeEvent?: (event: LogEvent) => LogEvent): InteractionOperationDetail | null {
 	const { model, detailSources } = deriveModel(snapshot)
 	const operation = model.operations.find((candidate) => candidate.id === operationId)
 	if (operation === undefined) return null
 	const source = detailSources.get(operationId)
-	return { operationId, details: source === undefined ? null : formatOperationDetail(source) }
+	return { operationId, details: source === undefined ? null : formatOperationDetail(source, snapshot, materializeEvent) }
 }

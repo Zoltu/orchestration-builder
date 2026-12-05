@@ -38,13 +38,13 @@ function journalTailState(journalPath: string): ThreadJournalTailState {
 }
 
 // Called only after the corresponding log append has landed, so the current log stat is the event's end offset and the journal's cursor records how much of the authoritative log the view has consumed.
-export function createAppendThreadJournal(runId: string, baseDir: string, writeFileAtomically: WriteFileAtomically): AppendThreadJournal {
+export function createAppendThreadJournal(runId: string, baseDir: string, writeFileAtomically: WriteFileAtomically, materializeRunLogEvent: (event: LogEvent) => LogEvent): AppendThreadJournal {
 	const journalPath = threadJournalPath(runId, baseDir)
 	const logPath = path.resolve(baseDir, runId, LOG_FILE_NAME)
 	return (event: LogEvent) => {
 		const logStat = statOrNull(logPath)
 		if (logStat === null) throw new Error(`thread journal: log.jsonl is missing for run ${runId}`)
-		const plan = planThreadJournalAppend(journalTailState(journalPath), () => fs.readFileSync(logPath, 'utf8'), logStat, event)
+		const plan = planThreadJournalAppend(journalTailState(journalPath), () => fs.readFileSync(logPath, 'utf8'), logStat, event, materializeRunLogEvent)
 		if (plan.kind === 'none') return
 		if (plan.kind === 'rewrite') {
 			writeFileAtomically(journalPath, plan.text)

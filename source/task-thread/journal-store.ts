@@ -1,6 +1,6 @@
 import type { LogEvent } from '../executor/types.js'
 import { parseRunMeta } from '../run-log/parse.js'
-import { buildThreadJournalFromLog, parseThreadJournal } from './journal.js'
+import { buildThreadJournalFromLogMaterialized, parseThreadJournal } from './journal.js'
 import type { ParsedThreadJournal, ThreadJournalLogStat } from './journal.js'
 
 export interface ThreadJournalStoreDependencies {
@@ -10,6 +10,7 @@ export interface ThreadJournalStoreDependencies {
 	readLogText: (runId: string) => string
 	readLogStat: (runId: string) => ThreadJournalLogStat | null
 	readRunMetaText: (runId: string) => string | null
+	materializeRunLogEvent: (runId: string, event: LogEvent) => LogEvent
 }
 
 export interface ThreadJournalRead {
@@ -30,7 +31,7 @@ function isJournalCurrent(parsed: ParsedThreadJournal, logStat: ThreadJournalLog
 
 function rebuildJournal(dependencies: ThreadJournalStoreDependencies, runId: string, logStat: ThreadJournalLogStat): LogEvent[] {
 	const logText = dependencies.readLogText(runId)
-	const text = buildThreadJournalFromLog(logText, logStat)
+	const text = buildThreadJournalFromLogMaterialized(logText, logStat, (event) => dependencies.materializeRunLogEvent(runId, event))
 	const parsed = parseThreadJournal(text)
 	if (!parsed.valid) throw new Error(`thread journal rebuild produced an invalid journal for run ${runId}`)
 	dependencies.writeThreadJournalText(runId, text)

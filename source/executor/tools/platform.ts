@@ -1,7 +1,8 @@
 import { suspendsChild } from '../suspending-tools.js'
 import type { RunToolScope, ToolPlatform } from '../tool-platform-port.js'
-import type { RoleDefinition, ToolCall, ToolExecutionOutcome, ToolResult } from '../types.js'
+import type { LogEvent, RoleDefinition, ToolCall, ToolExecutionOutcome, ToolResult } from '../types.js'
 import type { ToolInvocation } from '../invocation.js'
+import { createRunLogStore } from '../../run-log/store/index.js'
 import { createBuiltInToolHandlers, OBSERVATION_TOOL_NAMES } from './builtin-tools.js'
 import { createNativeToolHandlers } from './native-tools.js'
 import { createPlanToolHandlers } from './plan.js'
@@ -43,7 +44,12 @@ export function createToolPlatform(config: ToolPlatformConfig, dependencies: Too
 	}
 	const planHandlers = createPlanToolHandlers({ runsBaseDir: config.runsBaseDir, runId: config.runId, workspaceRoot: config.workspaceRoot, maxToolOutputChars: config.maxToolOutputChars })
 	const styleGuideHandlers = createStyleGuideToolHandlers({ runsBaseDir: config.runsBaseDir, runId: config.runId, workspaceRoot: config.workspaceRoot, maxToolOutputChars: config.maxToolOutputChars })
-	const runLogHandlers = createRunLogToolHandlers({ logPath: config.logPath, runsBaseDir: config.runsBaseDir, runId: config.runId })
+	let runLogStore: ReturnType<typeof createRunLogStore> | undefined
+	const materializeRunLogEvent = (event: LogEvent) => {
+		runLogStore ??= createRunLogStore(config.runId, config.runsBaseDir)
+		return runLogStore.materializeEvent(event)
+	}
+	const runLogHandlers = createRunLogToolHandlers({ logPath: config.logPath, runsBaseDir: config.runsBaseDir, runId: config.runId, materializeEvent: materializeRunLogEvent })
 
 	function composeHandlers(runScope: RunToolScope, invocation: ToolInvocation): Record<string, AnyToolHandler> {
 		const nativeHandlers = createNativeToolHandlers({

@@ -10,7 +10,13 @@ bun run typecheck  # bun --bun tsc --noEmit
 bun test           # unit tests under source/**/*.test.ts (in-memory: no disk, no network, no subprocesses)
 bun run map        # symbol-level map of source/ (one line per top-level declaration)
 bun run validate-data  # validate guild/ and benchmarks/ data files (reads repo data; not part of bun test)
+bun run log:migrate <runId>  # migrate a legacy v1 run log to v2 (refuses active/resumable runs)
+bun run log:export <runId> [--out <path>]  # write a fully materialized current-schema log.jsonl
+bun run log:cat <runId> [--agent <roleId>] [--event <index>]  # print materialized log events
+bun run log:verify <runId>  # verify content-addressed bodies and agent projections
 ```
+
+The log commands default to `$WORKSPACE_ROOT/.orchestration/runs` (or `/workspace/.orchestration/runs`) and accept `--runs <dir>` to override.
 
 There are no runtime dependencies — the executor and all tooling use only Bun built-ins and web-standard APIs. The dev dependencies are `@types/bun` and `typescript` only.
 

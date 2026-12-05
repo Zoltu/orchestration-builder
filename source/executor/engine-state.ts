@@ -7,7 +7,7 @@ import type { OperatorPauseQueue } from './operator-pause.js'
 import type { InvocationJournal } from './invocation.js'
 import type { LoadedGuild } from './loader.js'
 import type { LlmCaller } from './llm.js'
-import type { AppendLog, ReadRunLogEvents } from './persistence.js'
+import type { AppendLog, MaterializeRunLogEvent, ReadRunLogEvents } from './persistence.js'
 import type { ReadProjectDoc } from './project-docs.js'
 import type { RunBaseTracker } from './base-state.js'
 import type { ParkedAnswer, RunParkTracker } from './park-state.js'
@@ -52,6 +52,7 @@ export interface EngineDependencies {
 	// The run whose log this engine writes; resume reconciliation reads it to find a terminal already written before a crash.
 	runId: string
 	readRunLogEvents: ReadRunLogEvents
+	materializeRunLogEvent: MaterializeRunLogEvent
 	toolPlatform: ToolPlatform
 	// The run's invocation journal: all role, tool, ask, and interrupt lifecycle events are written through it so ids stay consistent and duplicate starts/terminals are ignored.
 	invocationJournal: InvocationJournal

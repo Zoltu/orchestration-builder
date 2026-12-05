@@ -380,5 +380,9 @@ export type InvolvementLevel = 'autonomous' | 'early-engagement' | 'collaborativ
 export interface LogEvent {
 	timestamp: string
 	type: string
+	// Monotonic global position in a v2 run log; absent for legacy events. The web window and detail contract addresses v2 events by this value.
+	seq?: number
+	// Payload properties externalized to content-addressed bodies in a v2 run log, keyed by payload property name. Values are sha256:<hex> refs under the run's bodies/ directory; absent for legacy inline events.
+	bodyRefs?: Record<string, string>
 	payload: unknown
 }

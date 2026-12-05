@@ -11,9 +11,9 @@ import { createFlowFeedResponder } from './web/static/ts/flow-feed/index.js'
 import { createRunListFeedResponder } from './web/static/ts/run-list-feed/index.js'
 import { createStreamHub } from './web/stream-hub.js'
 import { createTaskSummarizer, shouldWriteCompletionSummary, type TaskSummarizer } from './summarize.js'
-import { writeFileAtomically, applyDeploymentOverride, applyLogLevel, createAppendLog, createBunImageProcessor, createBunSubprocessRunner, createCompletionHealthProbe, createDeleteCheckpoint, createDeletePauseRequest, createDeltaChannel, createDockerSecretReader, createGuildLoader, createImageStore, imageStoreDirectoryForRunsBase, createInterruptChannel, createInterruptQueue, createLlmCaller, createLlmFetch, createListCurrentRunIds, createListRunIds, createModelInfoProbe, createObservedLlmCaller, createOperatorPauseChannel, createOperatorPauseQueue, createProviderAutoResumeCoordinator, createProviderRecovery, createReadPauseRequestById, createReadPauseStateById, createReadPriorRootSnapshot, createReadProjectDoc, createReadProjectSettings, createReadQueueText, createReadRunCheckpointById, createReadRunFormat, createReadRunLogTextFrom, createReadRunLogTail, createReadRunMetaById, createReadRunMetaTextById, createReadRunPlanById, createReadRunSnapshotById, createReadRunSnapshotStats, createReadRunSummaryById, createReadTaskThreadSummaryTextById, createWriteTaskThreadSummaryTextById, createReadRunSummaryStats, createReadWorkspaceGitState, createResumeClarificationRun, createResumeErroredOrSuspendedRun, createResumeSuspendedRunAutomatically, createResumeParkedRun, createResumeYieldedRun, createReadWriteCapableStartedById, createRoleSnapshotStore, createRootSnapshotStore, createRunBaseTracker, createRunCheckpointExists, createRunDirectory, createRunDirectoryExists, createRunState, createRunSubmission, createSleep, createStateInvalidationChannel, createTaskQueue, createTerminatePausedRun, createTimeoutScheduler, createToolPlatform, createWebHumanBackend, createWriteCheckpoint, createWriteMeta, createWritePauseRequest, createWriteProjectSettings, createWriteQueueText, createWriteRunSummary, ensureOrchestrationGitExcluded, entryFrameLogLevel, generateRunId, HEALTH_PROBE_TIMEOUT_MS, llmUsagePayload, LOG_FILE_NAME, MODEL_PROBE_TIMEOUT_MS, nodeGitExcludeFilesystem, parseModelInfo, reconcileRunsOnStartup, isRunQueuedForResume, resolveDeploymentConfig, resolveDeploymentOverride, resolveKagiApiKey, resolveSecret, resumeExecutor, runExecutor, validateDeploymentFileConfig, validateDeploymentRoleReferences, validateHandlerRolesAreReadOnly, ConfigurationError, ValidationError, type AppendLog, type DeltaChannel, type ExecutorDependencies, type ImageProcessor, type ImageStore, type InterruptChannel, type InvolvementLevel, type LoadedGuild, type LlmCaller, type LogLevel, type ModelApiProbe, type OperatorPauseChannel, type ProviderHealth, type ReadRunLogEvents, type ResumeRun, type RunCheckpoint, type StartRun, type WebHumanBackend } from './executor/index.js'
-import { parseLogEvents } from './run-log/parse.js'
+import { writeFileAtomically, applyDeploymentOverride, applyLogLevel, createAppendLog, createBunImageProcessor, createBunSubprocessRunner, createCompletionHealthProbe, createDeleteCheckpoint, createDeletePauseRequest, createDeltaChannel, createDockerSecretReader, createGuildLoader, createImageStore, imageStoreDirectoryForRunsBase, createInterruptChannel, createInterruptQueue, createLlmCaller, createLlmFetch, createListCurrentRunIds, createListRunIds, createModelInfoProbe, createObservedLlmCaller, createOperatorPauseChannel, createOperatorPauseQueue, createProviderAutoResumeCoordinator, createProviderRecovery, createReadPauseRequestById, createReadPauseStateById, createReadPriorRootSnapshot, createReadProjectDoc, createReadProjectSettings, createReadQueueText, createReadRunCheckpointById, createReadRunFormat, createReadRunLogTextFrom, createReadRunLogTail, createReadRunLogEvents, createReadRunLogAgentText, createMaterializeRunLogEvent, createMaterializeRunLogEventById, createReadRunMetaById, createReadRunMetaTextById, createReadRunPlanById, createReadRunSnapshotById, createReadRunSnapshotStats, createReadRunSummaryById, createReadTaskThreadSummaryTextById, createWriteTaskThreadSummaryTextById, createReadRunSummaryStats, createReadWorkspaceGitState, createResumeClarificationRun, createResumeErroredOrSuspendedRun, createResumeSuspendedRunAutomatically, createResumeParkedRun, createResumeYieldedRun, createReadWriteCapableStartedById, createRoleSnapshotStore, createRootSnapshotStore, createRunBaseTracker, createRunCheckpointExists, createRunDirectory, createRunDirectoryExists, createRunState, createRunSubmission, createSleep, createStateInvalidationChannel, createTaskQueue, createTerminatePausedRun, createTimeoutScheduler, createToolPlatform, createWebHumanBackend, createWriteCheckpoint, createWriteMeta, createWritePauseRequest, createWriteProjectSettings, createWriteQueueText, createWriteRunSummary, ensureOrchestrationGitExcluded, entryFrameLogLevel, generateRunId, HEALTH_PROBE_TIMEOUT_MS, llmUsagePayload, LOG_FILE_NAME, MODEL_PROBE_TIMEOUT_MS, nodeGitExcludeFilesystem, parseModelInfo, reconcileRunsOnStartup, isRunQueuedForResume, resolveDeploymentConfig, resolveDeploymentOverride, resolveKagiApiKey, resolveSecret, resumeExecutor, runExecutor, validateDeploymentFileConfig, validateDeploymentRoleReferences, validateHandlerRolesAreReadOnly, ConfigurationError, ValidationError, type AppendLog, type DeltaChannel, type ExecutorDependencies, type ImageProcessor, type ImageStore, type InterruptChannel, type InvolvementLevel, type LoadedGuild, type LlmCaller, type LogLevel, type ModelApiProbe, type OperatorPauseChannel, type ProviderHealth, type ResumeRun, type RunCheckpoint, type StartRun, type WebHumanBackend } from './executor/index.js'
 import { createAppendThreadJournal, createAppendThreadJournalCursor, createReadRunLogStat, createReadThreadJournalText, createTaskThreadCoreReader, createTaskThreadReader, createTaskThreadSummarizer, createThreadJournalStore, createWriteThreadJournalText, type ThreadJournalStore } from './task-thread/index.js'
+import { createRunLogDisplayMaterializer as createRunLogDisplayMaterializerForRun, readAgentIndexEvents as readAgentIndexEventsFromDisk } from './run-log/store/index.js'
 
 const DEPLOYMENT_FILE_ENV_VAR = 'ORCHESTRATOR_DEPLOYMENT_FILE'
 const PORT_ENV_VAR = 'PORT'
@@ -100,7 +100,8 @@ async function withRunBindings<T>(config: {
 	const appendLog = createAppendLog(runId, config.runsBaseDir)
 	// The run's logging level applies at the single write chokepoint: every event the executor and the human backend emit funnels through this wrapper, so the heavy bodies are dropped once here and no emitter needs to know the level (see docs/reference.md "Logging level").
 	const filteredAppendLog: AppendLog = (event) => appendLog(applyLogLevel(event, logLevel))
-	const appendThreadJournal = createAppendThreadJournal(runId, config.runsBaseDir, writeFileAtomically)
+	const materializeRunLogEvent = createMaterializeRunLogEvent(runId, config.runsBaseDir)
+	const appendThreadJournal = createAppendThreadJournal(runId, config.runsBaseDir, writeFileAtomically, materializeRunLogEvent)
 	// The journal mirrors the same chokepoint so ask_human, human_answer, and every executor event reach the human-facing read model; the authoritative log append happens first.
 	const journaledAppendLog: AppendLog = (event) => {
 		filteredAppendLog(event)
@@ -116,10 +117,8 @@ async function withRunBindings<T>(config: {
 	config.operatorPauseChannel.bindQueue(operatorPauseQueue)
 	// The delta channel is the third shared backend; bind the run id so the engine's stream deltas are stamped with it and fanned out to subscribed browsers by the stream hub.
 	config.deltaChannel.bindRun(runId)
-	const readRunLogTextFrom = createReadRunLogTextFrom(config.runsBaseDir)
+	const readRunLogEvents = createReadRunLogEvents(config.runsBaseDir)
 	const deletePauseRequest = createDeletePauseRequest(config.runsBaseDir)
-	// Resume reconciliation reads the run's existing events through the same full-text reader and parser the preview uses; only the executor's own log text is consulted, so no executor module imports the run-log layer.
-	const readRunLogEvents: ReadRunLogEvents = (targetRunId) => parseLogEvents(readRunLogTextFrom(targetRunId, 0))
 	const dependencies: ExecutorDependencies = {
 		llmCaller: config.llmCaller,
 		loadedGuild: config.loadedGuild,
@@ -140,6 +139,7 @@ async function withRunBindings<T>(config: {
 		readProjectDoc: createReadProjectDoc(config.workspaceRootPath),
 		readPriorRootSnapshot: createReadPriorRootSnapshot(config.runsBaseDir),
 		readRunLogEvents,
+		materializeRunLogEvent,
 		baseTracker,
 		readWorkspaceGitState,
 	}
@@ -384,6 +384,10 @@ async function serve(): Promise<void> {
 	const readRunSnapshotStats = createReadRunSnapshotStats(runsBaseDir)
 	const readRunMetaById = createReadRunMetaById(runsBaseDir)
 	const readRunLogTextFrom = createReadRunLogTextFrom(runsBaseDir)
+	const readRunLogEvents = createReadRunLogEvents(runsBaseDir)
+	const readRunLogAgentText = createReadRunLogAgentText(runsBaseDir)
+	const readAgentIndexEvents = (runId: string) => readAgentIndexEventsFromDisk(runId, runsBaseDir)
+	const materializeRunLogEventById = createMaterializeRunLogEventById(runsBaseDir)
 	const readRunFormat = createReadRunFormat(runsBaseDir)
 	const readRunSnapshot = createSnapshotCache({ readStats: readRunSnapshotStats, readMetaText: readRunMetaById, readLogTextFrom: readRunLogTextFrom }, SNAPSHOT_CACHE_MAX_ENTRIES)
 	const readThreadJournalText = createReadThreadJournalText(runsBaseDir, readRunFormat)
@@ -397,12 +401,14 @@ async function serve(): Promise<void> {
 		readLogText: (runId) => readRunLogTextFrom(runId, 0),
 		readLogStat: readRunLogStat,
 		readRunMetaText: readRunMetaById,
+		materializeRunLogEvent: materializeRunLogEventById,
 	})
 	// Queue termination and other out-of-band log appends must journal too; ensure first so an old run's missing or stale journal is rebuilt before the termination cursor can mark it current.
 	const appendLogFor = (runId: string): AppendLog => {
 		taskThreadJournal.ensure(runId)
 		const appendLog = createAppendLog(runId, runsBaseDir)
-		const appendThreadJournal = createAppendThreadJournal(runId, runsBaseDir, writeFileAtomically)
+		const materializeRunLogEvent = createMaterializeRunLogEvent(runId, runsBaseDir)
+		const appendThreadJournal = createAppendThreadJournal(runId, runsBaseDir, writeFileAtomically, materializeRunLogEvent)
 		return (event) => {
 			appendLog(event)
 			appendThreadJournal(event)
@@ -423,6 +429,7 @@ async function serve(): Promise<void> {
 		callLlm: (request) => llmCaller.call(request),
 		readRunLogText: (runId) => readRawSnapshot(runId).logText,
 		writeRunSummaryText: (runId, summary) => createWriteRunSummary(runId, runsBaseDir)(summary),
+		materializeRunLogEvent: materializeRunLogEventById,
 		// The summarizer's calls are not role turns, so this is the only trace of their spend in the run's log. The event carries the usage payload only (nothing the logging level would drop — see docs/reference.md "Logging level"), and the run's own appendLog chokepoint is not reused because the summarizer fires outside the run's bindings; a per-call createAppendLog matches the writeRunSummaryText pattern above.
 		recordLlmUsage: (runId, usage) => createAppendLog(runId, runsBaseDir)({ timestamp: new Date().toISOString(), type: 'summarizer_llm_call', payload: { usage: llmUsagePayload(usage) } }),
 	})
@@ -472,7 +479,7 @@ async function serve(): Promise<void> {
 	// The operator-termination path marks the parked or suspended run interrupted, logs the action, and removes the checkpoint so the run can never be answered or resumed.
 	const terminatePausedRun = createTerminatePausedRun({
 		readRunMetaById,
-		readRunLogEvents: (targetRunId) => parseLogEvents(createReadRunLogTextFrom(runsBaseDir)(targetRunId, 0)),
+		readRunLogEvents,
 		writeMetaFor: (runId) => createWriteMeta(runId, runsBaseDir),
 		deleteCheckpointFor: (runId) => createDeleteCheckpoint(runId, runsBaseDir),
 		appendLogFor,
@@ -600,6 +607,9 @@ async function serve(): Promise<void> {
 		runState,
 		runSubmission,
 		readRunSnapshot,
+		readRunLogAgentText,
+		readAgentIndexEvents,
+		createRunLogDisplayMaterializer: (runId: string) => createRunLogDisplayMaterializerForRun(runId, runsBaseDir),
 		readRunMetaById,
 		readRunListSummary,
 		readRunPlanById,

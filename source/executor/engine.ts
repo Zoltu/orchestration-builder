@@ -201,7 +201,7 @@ function handleLlmResult(
 	}
 
 	if (llmResult.kind === 'llm_unavailable') {
-		logEvent(deps.appendLog, 'llm_unavailable', { role: context.roleName, message: llmResult.message })
+		logEvent(deps.appendLog, 'llm_unavailable', { role: context.roleName, roleId, message: llmResult.message })
 		return {
 			kind: 'finished',
 			card: createResultCard('error', `LLM unavailable: ${llmResult.message}`, {
@@ -212,7 +212,7 @@ function handleLlmResult(
 	}
 
 	if (llmResult.kind === 'context_budget_exceeded') {
-		const decision = contextManager.observeRejection(roleState, llmResult)
+		const decision = contextManager.observeRejection(roleState, llmResult, roleId)
 		if (decision.kind === 'finished') return { kind: 'finished', card: decision.card }
 		return { kind: 'continue' }
 	}
@@ -365,7 +365,8 @@ async function reconcilePendingInvocation(deps: EngineDependencies, context: Eng
 
 	let finalCard: ResultCard | null = null
 	if (terminal !== undefined) {
-		const replayed = isAsk ? { result: replayAskResult(terminal, toolCall) } : replayToolResult(terminal, toolCall)
+		const materializedTerminal = deps.materializeRunLogEvent(terminal)
+		const replayed = isAsk ? { result: replayAskResult(materializedTerminal, toolCall) } : replayToolResult(materializedTerminal, toolCall)
 		finalCard = recordToolResult(deps, dispatchCtx.toolPlatform, roleState, context.roleName, registryEntry.roleId, dispatchCtx.maxToolOutputChars, toolCall, replayed.result, { invocation, replayed: true, ...(replayed.images !== undefined ? { replayedImages: replayed.images } : {}) })
 	} else {
 		if (!isAsk) deps.invocationJournal.toolStarted(invocation, context.roleName)

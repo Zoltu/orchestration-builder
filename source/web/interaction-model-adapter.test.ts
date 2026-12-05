@@ -904,6 +904,23 @@ describe('deriveInteractionOperationDetail', () => {
 		expect(detailOf(events, meta('running'), 'op-5')).toBe('revert the looping coder')
 	})
 
+
+	test('materializes only the selected operation source event', () => {
+		const events: LogEvent[] = [
+			{ timestamp: 't0', type: 'role_start', payload: { role: 'coder', depth: 0, roleId: 'coder:1', callId: 'role:coder:1' }, bodyRefs: { task: `sha256:${'a'.repeat(64)}` } },
+			{ timestamp: 't1', type: 'tool_call', payload: { role: 'coder', tool: 'read_file', callId: 'tool:1', parentCallId: 'role:coder:1' }, bodyRefs: { arguments: `sha256:${'b'.repeat(64)}` } },
+			{ timestamp: 't2', type: 'tool_result', payload: { role: 'coder', tool: 'read_file', kind: 'success', callId: 'tool:1' }, bodyRefs: { result: `sha256:${'c'.repeat(64)}` } },
+		]
+		const calls: string[] = []
+		const detail = deriveInteractionOperationDetail(snapshot(events, meta('running')), 'op-2', (target) => {
+			calls.push(target.timestamp)
+			if (target !== events[1]) throw new Error(`unexpected materialization of ${target.timestamp}`)
+			return { ...target, payload: { role: 'coder', tool: 'read_file', callId: 'tool:1', parentCallId: 'role:coder:1', arguments: '{"path":"TARGET.md"}' } }
+		})
+		expect(calls).toEqual(['t1'])
+		expect(present(detail, 'detail').details).toContain('TARGET.md')
+	})
+
 	test('a details request for one operation never depends on the poll path', () => {
 		// The detail walk is the same derivation the flow endpoint runs; resolving one operation's
 		// details must not disturb what the poll-path model reports (no details anywhere).

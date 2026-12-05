@@ -10,12 +10,14 @@ export type ReadRunLogText = (runId: string) => string
 export type WriteRunSummaryText = (runId: string, summary: string) => void
 // Invoked once per summarizer LLM call the endpoint answered with a usage report, so the call's spend can be logged against the run like any other call's. A call answered without usage (or a failed call) invokes nothing — no spend is reported and none may be invented.
 export type RecordLlmUsage = (runId: string, usage: LlmUsage) => void
+export type MaterializeRunLogEvent = (runId: string, event: LogEvent) => LogEvent
 
 export interface TaskSummarizerDependencies {
 	callLlm: CallLlm
 	readRunLogText: ReadRunLogText
 	writeRunSummaryText: WriteRunSummaryText
 	recordLlmUsage: RecordLlmUsage
+	materializeRunLogEvent: MaterializeRunLogEvent
 }
 
 export interface TaskSummarizer {
@@ -56,19 +58,19 @@ function toOneLineSummary(content: string): string | null {
 // deriveInterruptHistory consumes only interrupt, interrupt_resolved, and plan_modification events, and llm_call events carrying full prompts dominate a long log. Every logged event serializes its type as the JSON substring `"type":"<type>"` (the writer uses plain JSON.stringify and these type values contain no escapable characters), so a line without one of these markers cannot parse into a relevant event and is skipped before JSON parsing. A marker inside a payload string also passes the filter and is discarded downstream — the filter only has to never skip a relevant line, never to match exactly.
 const INTERRUPT_EVENT_MARKERS = ['"type":"interrupt', '"type":"plan_modification'] as const
 
-function parseInterruptLogEvents(logText: string): LogEvent[] {
+function parseInterruptLogEvents(logText: string, materializeEvent: (event: LogEvent) => LogEvent): LogEvent[] {
 	const events: LogEvent[] = []
 	for (const line of logText.split('\n')) {
 		if (!INTERRUPT_EVENT_MARKERS.some((marker) => line.includes(marker))) continue
 		const event = parseLogEventLine(line)
-		if (event !== null) events.push(event)
+		if (event !== null) events.push(materializeEvent(event))
 	}
 	return events
 }
 
-function completionBriefing(meta: RunMeta, logText: string): string {
+function completionBriefing(meta: RunMeta, logText: string, materializeEvent: (event: LogEvent) => LogEvent): string {
 	const lines = [`Task: ${meta.task}`]
-	for (const entry of deriveInterruptHistory(parseInterruptLogEvents(logText))) {
+	for (const entry of deriveInterruptHistory(parseInterruptLogEvents(logText, materializeEvent))) {
 		if (entry.kind === 'inquiry') {
 			lines.push(`The operator asked: ${entry.message}`)
 			if (entry.answer !== null) lines.push(`The run answered: ${entry.answer}`)
@@ -97,7 +99,7 @@ export function createTaskSummarizer(dependencies: TaskSummarizerDependencies): 
 			return summarizeAndWrite(dependencies, runId, START_SYSTEM_PROMPT, task)
 		},
 		summarizeRunCompletion(meta) {
-			return summarizeAndWrite(dependencies, meta.runId, COMPLETION_SYSTEM_PROMPT, completionBriefing(meta, dependencies.readRunLogText(meta.runId)))
+			return summarizeAndWrite(dependencies, meta.runId, COMPLETION_SYSTEM_PROMPT, completionBriefing(meta, dependencies.readRunLogText(meta.runId), (event) => dependencies.materializeRunLogEvent(meta.runId, event)))
 		},
 	}
 }

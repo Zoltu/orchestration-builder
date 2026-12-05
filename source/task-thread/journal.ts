@@ -179,7 +179,7 @@ export function parseThreadJournal(text: string): ParsedThreadJournal {
 	return { events, lastCursor, valid: true, tornTail }
 }
 
-export function buildThreadJournalFromLog(logText: string, logStat: ThreadJournalLogStat): string {
+function buildThreadJournal(logText: string, logStat: ThreadJournalLogStat, materializeEvent: (event: LogEvent) => LogEvent): string {
 	const segments = logText.split('\n')
 	let trailingCompleteLine: string | null = null
 	if (logText.endsWith('\n')) {
@@ -193,30 +193,39 @@ export function buildThreadJournalFromLog(logText: string, logStat: ThreadJourna
 	for (const line of segments) {
 		// The live writer records the log size after appending the event, so an event's source offset is its line's end offset (including the newline).
 		byteOffset += Buffer.byteLength(line, 'utf8') + 1
-		appendLogEvent(entries, line, byteOffset)
+		appendLogEvent(entries, line, byteOffset, materializeEvent)
 	}
 	if (trailingCompleteLine !== null) {
 		byteOffset += Buffer.byteLength(trailingCompleteLine, 'utf8')
-		appendLogEvent(entries, trailingCompleteLine, byteOffset)
+		appendLogEvent(entries, trailingCompleteLine, byteOffset, materializeEvent)
 	}
 	return serializeThreadJournal(entries, logStat)
 }
 
+export function buildThreadJournalFromLog(logText: string, logStat: ThreadJournalLogStat): string {
+	return buildThreadJournal(logText, logStat, (event) => event)
+}
+
+export function buildThreadJournalFromLogMaterialized(logText: string, logStat: ThreadJournalLogStat, materializeEvent: (event: LogEvent) => LogEvent): string {
+	return buildThreadJournal(logText, logStat, materializeEvent)
+}
+
 // A torn tail must never be extended: the journal is rebuilt from the authoritative log (which already contains the just-appended event), so the event appears exactly once.
-export function planThreadJournalAppend(tail: ThreadJournalTailState, readLogText: () => string, logStat: ThreadJournalLogStat, event: LogEvent): ThreadJournalAppendPlan {
+export function planThreadJournalAppend(tail: ThreadJournalTailState, readLogText: () => string, logStat: ThreadJournalLogStat, event: LogEvent, materializeEvent: (event: LogEvent) => LogEvent): ThreadJournalAppendPlan {
 	const journalEvent = threadJournalEventOf(event)
 	if (journalEvent === null) return { kind: 'none' }
-	if (tail.exists && !tail.endsWithNewline) return { kind: 'rewrite', text: buildThreadJournalFromLog(readLogText(), logStat) }
+	if (tail.exists && !tail.endsWithNewline) return { kind: 'rewrite', text: buildThreadJournalFromLogMaterialized(readLogText(), logStat, materializeEvent) }
 	const lines: string[] = tail.exists ? [] : [serializeThreadJournalHeaderLine()]
 	lines.push(serializeThreadJournalEventLine(logStat.size, journalEvent))
 	lines.push(serializeThreadJournalCursorLine(logStat))
 	return { kind: 'append', text: lines.join('') }
 }
 
-function appendLogEvent(entries: ThreadJournalEntry[], line: string, endOffset: number): void {
+function appendLogEvent(entries: ThreadJournalEntry[], line: string, endOffset: number, materializeEvent: (event: LogEvent) => LogEvent): void {
 	const event = parseLogEventLine(line)
 	if (event === null) return
-	const journalEvent = threadJournalEventOf(event)
+	if (event.type !== 'provider_failure' && !isThreadJournalEvent(event)) return
+	const journalEvent = threadJournalEventOf(event.type === 'provider_failure' ? event : materializeEvent(event))
 	if (journalEvent === null) return
 	entries.push({ sourceOffset: endOffset, event: journalEvent })
 }

@@ -328,6 +328,7 @@ function makeDeps(llm: LlmCaller, registryCounter = 0): { deps: EngineDependenci
 		appendLog,
 		runId: 'test-run',
 		readRunLogEvents: () => events,
+		materializeRunLogEvent: (event) => event,
 		invocationJournal: createInvocationJournal(appendLog),
 		toolPlatform: createFixtureToolPlatform(),
 		humanBackend: stubHumanBackend,

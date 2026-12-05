@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { parseRunLogEntries, readRunLogPage, READ_RUN_LOG_MAX_LIMIT, SEARCH_RUN_LOG_MAX_LIMIT, searchRunLog, SEARCH_RUN_LOG_WINDOW_RADIUS } from './run-log.ts'
+import { materializeRunLogPage, parseRunLogEntries, readRunLogPage, READ_RUN_LOG_MAX_LIMIT, SEARCH_RUN_LOG_MAX_LIMIT, searchRunLog, searchRunLogMaterialized, SEARCH_RUN_LOG_WINDOW_RADIUS } from './run-log.ts'
 
 function eventLog(lines: string[]): string {
 	return lines.join('\n') + '\n'
@@ -141,5 +141,52 @@ describe('searchRunLog', () => {
 		const result = searchRunLog(entries, { query: 'nonexistent', requestedLimit: 10 })
 		expect(result.matches).toEqual([])
 		expect(result.totalMatches).toBe(0)
+	})
+})
+
+describe('materializeRunLogPage', () => {
+	const ref = `sha256:${'a'.repeat(64)}`
+	const entries = parseRunLogEntries(eventLog([
+		`{"timestamp":"t0","type":"tick","payload":{"i":0},"bodyRefs":{"sent":"${ref}"}}`,
+		`{"timestamp":"t1","type":"tick","payload":{"i":1},"bodyRefs":{"sent":"${ref}"}}`,
+		`{"timestamp":"t2","type":"tick","payload":{"i":2},"bodyRefs":{"sent":"${ref}"}}`,
+		`{"timestamp":"t3","type":"tick","payload":{"i":3},"bodyRefs":{"sent":"${ref}"}}`,
+	]))
+
+	test('slices the requested page before materializing, so only page events are loaded', () => {
+		const materializedTimestamps: string[] = []
+		const page = materializeRunLogPage(entries, 1, 2, (event) => {
+			materializedTimestamps.push(event.timestamp)
+			return { ...event, payload: { i: event.timestamp } }
+		})
+		expect(materializedTimestamps).toEqual(['t1', 't2'])
+		expect(page.events.map((event) => event.index)).toEqual([1, 2])
+		expect(page.totalEvents).toBe(4)
+		expect(page.hasMore).toBe(true)
+	})
+})
+
+describe('searchRunLogMaterialized', () => {
+	const ref = `sha256:${'a'.repeat(64)}`
+	const entries = parseRunLogEntries(eventLog([
+		`{"timestamp":"t0","type":"tick","payload":{"i":0},"bodyRefs":{"sent":"${ref}"}}`,
+		`{"timestamp":"t1","type":"tick","payload":{"i":1},"bodyRefs":{"sent":"${ref}"}}`,
+	]))
+
+	test('materializes body-bearing candidates to search body text, bounded by the candidate budget', () => {
+		let materialized = 0
+		const result = searchRunLogMaterialized(entries, { query: 'inside-body', requestedLimit: 10 }, (event) => {
+			materialized++
+			return { ...event, payload: { text: 'inside-body' } }
+		}, 1)
+		expect(materialized).toBe(1)
+		expect(result.totalMatches).toBe(1)
+		expect(result.matches[0]?.index).toBe(0)
+	})
+
+	test('identity search keeps v1 behavior', () => {
+		const plain = parseRunLogEntries(eventLog(['{"timestamp":"t0","type":"tick","payload":{"note":"needle"}}']))
+		const result = searchRunLogMaterialized(plain, { query: 'needle', requestedLimit: 10 }, (event) => event)
+		expect(result.totalMatches).toBe(1)
 	})
 })

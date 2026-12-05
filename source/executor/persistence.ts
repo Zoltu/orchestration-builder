@@ -1,17 +1,22 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import type { RunCheckpoint } from './checkpoint.js'
 import { classifyVersion, ROLE_SNAPSHOT_FORMAT_VERSION, ROOT_SNAPSHOT_FORMAT_VERSION, RUN_MANIFEST_VERSION, SETTINGS_FORMAT_VERSION, type VersionStatus } from './orchestration-version.js'
 import { isRoleSnapshot, type RoleSnapshot, type RoleSnapshotInput, type RoleSnapshotStore, type RoleSnapshotSummary } from './role-snapshot.js'
 import { isRootSnapshot, type ReadPriorRootSnapshot, type RootSnapshot, type RootSnapshotInput, type RootSnapshotStore } from './root-snapshot.js'
 import { isProjectSettings, safeJsonParse } from './validation.js'
 import { planTailRead, trimTailText } from '../run-log/tail.js'
+import { createRunLogAppender, createRunLogStore, readRunLogAgentText, readRunLogEventsRaw } from '../run-log/store/index.js'
+import { LOG_FORMAT_FILE_NAME, serializeRunLogFormat } from '../run-log/store/layout.js'
 import { isPauseIntent, PAUSE_REQUEST_FILE_NAME, PAUSE_REQUEST_FORMAT_VERSION, type PauseIntent } from './operator-pause.js'
 import type { EffortLevel, InvolvementLevel, LogLevel, LogEvent, RunMeta } from './types.js'
 
 export type RunDirectory = () => string
 export type AppendLog = (event: LogEvent) => void
 export type ReadRunLogEvents = (runId: string) => LogEvent[]
+export type MaterializeRunLogEvent = (event: LogEvent) => LogEvent
+export type MaterializeRunLogEventById = (runId: string, event: LogEvent) => LogEvent
 export type WriteMeta = (meta: RunMeta) => void
 
 export const MANIFEST_FILE_NAME = 'manifest.json'
@@ -19,13 +24,13 @@ export const MANIFEST_FILE_NAME = 'manifest.json'
 export type WriteFileAtomically = (targetPath: string, contents: string) => void
 
 export function writeFileAtomically(targetPath: string, contents: string): void {
-	const tempPath = `${targetPath}.${process.pid}.tmp`
-	fs.writeFileSync(tempPath, contents)
+	const tempPath = `${targetPath}.${randomUUID()}.tmp`
+	fs.writeFileSync(tempPath, contents, { flag: 'wx' })
 	fs.renameSync(tempPath, targetPath)
 }
 
-export function serializeRunManifest(): string {
-	return JSON.stringify({ version: RUN_MANIFEST_VERSION }, null, 2)
+export function serializeRunManifest(logFormat?: 2): string {
+	return JSON.stringify({ version: RUN_MANIFEST_VERSION, ...(logFormat !== undefined ? { logFormat } : {}) }, null, 2)
 }
 
 // A fresh run must never share a directory with an existing one: run ids have one-second resolution, so two runs submitted within the same second (possible when the previous run failed instantly) generate the same id, and silently recursing into the existing directory would interleave their logs and metas. The submission layer refuses taken ids up front (source/executor/run-submission.ts "submit"); this check is the start-of-run backstop, so an existing directory fails the run loudly instead of being reused.
@@ -34,7 +39,8 @@ export function createRunDirectory(runId: string, baseDir: string): RunDirectory
 	return () => {
 		if (fs.existsSync(runDir)) throw new Error(`run directory already exists for run ${runId}: ${runDir}`)
 		fs.mkdirSync(runDir, { recursive: true })
-		writeFileAtomically(path.resolve(runDir, MANIFEST_FILE_NAME), serializeRunManifest())
+		writeFileAtomically(path.resolve(runDir, MANIFEST_FILE_NAME), serializeRunManifest(2))
+		writeFileAtomically(path.resolve(runDir, LOG_FORMAT_FILE_NAME), serializeRunLogFormat())
 		return runDir
 	}
 }
@@ -73,12 +79,67 @@ export function createRunDirectoryExists(baseDir: string): RunDirectoryExists {
 export const LOG_FILE_NAME = 'log.jsonl'
 export const META_FILE_NAME = 'meta.json'
 
+export type ReadRunLogAgentText = (runId: string, roleId: string) => string | null
+
+// The appender resolves the layout per event because a fresh run's adapter is built before createRunDirectory writes the v2 marker.
 export function createAppendLog(runId: string, baseDir: string): AppendLog {
-	const runDir = path.resolve(baseDir, runId)
-	return (event: LogEvent) => {
-		const logPath = path.resolve(runDir, LOG_FILE_NAME)
-		fs.appendFileSync(logPath, JSON.stringify(event) + '\n')
+	return createRunLogAppender(runId, baseDir)
+}
+
+export function createReadRunLogAgentText(baseDir: string): ReadRunLogAgentText {
+	return (runId, roleId) => readRunLogAgentText(runId, roleId, baseDir)
+}
+
+export function createReadRunLogEvents(baseDir: string): ReadRunLogEvents {
+	return (runId) => {
+		if (!isCurrentRunFormat(baseDir, runId)) return []
+		return readRunLogEventsRaw(runId, baseDir)
 	}
+}
+
+export function createMaterializeRunLogEvent(runId: string, baseDir: string): MaterializeRunLogEvent {
+	let materialize: MaterializeRunLogEvent | undefined
+	return (event) => {
+		materialize ??= createRunLogStore(runId, baseDir).materializeEvent
+		return materialize(event)
+	}
+}
+
+export function createMaterializeRunLogEventForDisplay(runId: string, baseDir: string): MaterializeRunLogEvent {
+	let materialize: MaterializeRunLogEvent | undefined
+	return (event) => {
+		materialize ??= createRunLogStore(runId, baseDir).materializeEventForDisplay
+		return materialize(event)
+	}
+}
+
+const MATERIALIZER_CACHE_MAX_RUNS = 32
+
+function createMaterializerById(createForRun: (runId: string) => MaterializeRunLogEvent): MaterializeRunLogEventById {
+	const byRun = new Map<string, MaterializeRunLogEvent>()
+	return (runId, event) => {
+		let materialize = byRun.get(runId)
+		if (materialize === undefined) {
+			if (byRun.size >= MATERIALIZER_CACHE_MAX_RUNS) {
+				const oldest = byRun.keys().next().value
+				if (oldest !== undefined) byRun.delete(oldest)
+			}
+			materialize = createForRun(runId)
+			byRun.set(runId, materialize)
+		} else {
+			byRun.delete(runId)
+			byRun.set(runId, materialize)
+		}
+		return materialize(event)
+	}
+}
+
+export function createMaterializeRunLogEventById(baseDir: string): MaterializeRunLogEventById {
+	return createMaterializerById((runId) => createMaterializeRunLogEvent(runId, baseDir))
+}
+
+export function createMaterializeRunLogEventForDisplayById(baseDir: string): MaterializeRunLogEventById {
+	return createMaterializerById((runId) => createMaterializeRunLogEventForDisplay(runId, baseDir))
 }
 
 // The terminal meta is what startup reconciliation reads to decide a run is finished, so it must never be torn: a meta half-written by a crash, with the checkpoint not yet deleted, would make reconciliation resume an already-finished run. write-temp + rename guarantees the on-disk file is always a complete document (the same pattern the checkpoint and settings writes use).

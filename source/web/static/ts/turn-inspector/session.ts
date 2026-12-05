@@ -7,6 +7,7 @@ import {
 	INSPECTOR_WINDOW_SIZE,
 	canPageOlder,
 	initialWindowState,
+	logDetailUrl,
 	logWindowUrl,
 	mergeLogEvents,
 	olderFetchLimit,
@@ -304,7 +305,8 @@ export function createInspectorSession(options: InspectorSessionOptions = {}): I
 			if (state.runId === null) return null
 			if (!Number.isInteger(eventIndex) || eventIndex < 0) return null
 			if (!state.wire.begin(state.runId, eventIndex)) return null
-			return { runId: state.runId, eventIndex, url: `api/runs/${encodeURIComponent(state.runId)}/log?detail=${eventIndex}` }
+			const effectiveScope = state.explicitScopeRoleId ?? deriveDefaultScopeRoleId(state.unscoped.entries)
+			return { runId: state.runId, eventIndex, url: logDetailUrl(state.runId, effectiveScope, eventIndex) }
 		},
 
 		receiveWire(request, ok, raw) {

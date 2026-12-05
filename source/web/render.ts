@@ -1,7 +1,7 @@
 // View rendering for the web API. Log parsing and derivation live in the run-log modules, which this module imports and consumes.
 
 import type { PendingQuestion } from '../executor/human-backend.js'
-import type { DeploymentConfig, EffortLevel, ExecutorConfig, GuildConfig, InvolvementLevel, LogLevel, OperatorPauseRecord, ResultCard, RunMeta, SuspensionRecord, ToolManifest, HumanFacingText, VisualizationConfig } from '../executor/types.js'
+import type { DeploymentConfig, EffortLevel, ExecutorConfig, GuildConfig, InvolvementLevel, LogEvent, LogLevel, OperatorPauseRecord, ResultCard, RunMeta, SuspensionRecord, ToolManifest, HumanFacingText, VisualizationConfig } from '../executor/types.js'
 import type { HealthView } from '../executor/index.js'
 import type { ProjectSettings } from '../executor/persistence.js'
 import { deriveBudgets, deriveCurrentActivity, deriveInterruptHistory, deriveQuestionHistory, deriveRoleActivity, deriveRoleTree } from '../run-log/derive/index.js'
@@ -52,12 +52,35 @@ export interface RenderRunViewOptions {
 	providerHealth?: HealthView | null
 }
 
+const RUN_VIEW_BODY_EVENT_TYPES: ReadonlySet<string> = new Set([
+	'ask_human',
+	'human_answer',
+	'interrupt',
+	'interrupt_resolved',
+	'plan_modification',
+	'observe',
+	'role_start',
+	'role_finished',
+	'provider_failure',
+])
+
+// Only the human-facing/control events the run view reads need their bodies; tool and LLM payloads stay raw on the poll path.
+export function materializeRunViewSnapshot(snapshot: RunSnapshot, materializeEvent: (event: LogEvent) => LogEvent): RunSnapshot {
+	let changed = false
+	const logEvents = snapshot.logEvents.map((event) => {
+		if (event.bodyRefs === undefined || !RUN_VIEW_BODY_EVENT_TYPES.has(event.type)) return event
+		changed = true
+		return materializeEvent(event)
+	})
+	return changed ? { meta: snapshot.meta, logEvents } : snapshot
+}
+
 export function renderRunView(snapshot: RunSnapshot, options: RenderRunViewOptions): RunView {
 	const meta = snapshot.meta
 	// recentLog is the last maxLogLines events carrying their log-wide indices, so a client can
 	// page back or fetch a row's detail through the window endpoint without recomputing offsets.
 	const recentStart = Math.max(0, snapshot.logEvents.length - options.maxLogLines)
-	const recentLog: RecentLogEntry[] = snapshot.logEvents.slice(recentStart).map((event, position) => toRecentLogEntry(event, recentStart + position))
+	const recentLog: RecentLogEntry[] = snapshot.logEvents.slice(recentStart).map((event, position) => toRecentLogEntry(event, event.seq ?? recentStart + position))
 	return {
 		status: meta === null ? 'unknown' : meta.status,
 		runId: meta === null ? null : meta.runId,

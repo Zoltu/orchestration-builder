@@ -66,10 +66,47 @@ describe('parseLogEvents', () => {
 	test('returns an empty array for an empty log', () => {
 		expect(parseLogEvents('')).toEqual([])
 	})
+
+	test('preserves a bodyRefs map of string values', () => {
+		const ref = `sha256:${'a'.repeat(64)}`
+		const text = JSON.stringify({ timestamp: '2026-01-01T00:00:01.000Z', type: 'llm_call', payload: { role: 'planner' }, bodyRefs: { sent: ref } })
+		const events = parseLogEvents(text)
+		expect(events.length).toBe(1)
+		expect(defined(events[0], 'events[0]').bodyRefs).toEqual({ sent: ref })
+	})
+
+	test('ignores malformed bodyRefs and malformed entries without dropping the event', () => {
+		const ref = `sha256:${'a'.repeat(64)}`
+		const malformedMap = JSON.stringify({ timestamp: '2026-01-01T00:00:01.000Z', type: 'llm_call', payload: { role: 'planner' }, bodyRefs: 'nope' })
+		const partlyMalformed = JSON.stringify({ timestamp: '2026-01-01T00:00:02.000Z', type: 'llm_call', payload: { role: 'planner' }, bodyRefs: { sent: ref, received: 4, invalid: 'sha256:xyz' } })
+		const events = parseLogEvents([malformedMap, partlyMalformed].join('\n'))
+
+		expect(events.length).toBe(2)
+		expect(defined(events[0], 'events[0]').bodyRefs).toBeUndefined()
+		expect(defined(events[1], 'events[1]').bodyRefs).toEqual({ sent: ref })
+	})
 })
 
 describe('parseRunMeta', () => {
 	test('returns null meta when the effort is not a tier string', () => {
 		expect(parseRunMeta(JSON.stringify({ ...sampleRunMeta(), effort: 4 }))).toBeNull()
+	})
+})
+
+describe('parseLogEvents seq', () => {
+	test('preserves a valid non-negative integer seq', () => {
+		const text = JSON.stringify({ timestamp: 't', type: 'x', payload: {}, seq: 7 })
+		expect(defined(parseLogEvents(text)[0], 'event').seq).toBe(7)
+	})
+
+	test('ignores malformed seq values without dropping the event', () => {
+		const lines = [
+			JSON.stringify({ timestamp: 't1', type: 'x', payload: {}, seq: -1 }),
+			JSON.stringify({ timestamp: 't2', type: 'x', payload: {}, seq: 1.5 }),
+			JSON.stringify({ timestamp: 't3', type: 'x', payload: {}, seq: '3' }),
+		].join('\n')
+		const events = parseLogEvents(lines)
+		expect(events.length).toBe(3)
+		expect(events.map((event) => event.seq)).toEqual([undefined, undefined, undefined])
 	})
 })

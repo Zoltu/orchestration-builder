@@ -490,7 +490,7 @@ describe('log paging', () => {
 		const events = [callEvent(95, 'coder', { roleId: 'coder-1' })]
 		const session = sessionFor(events, { scopedRoleId: 'coder-1', total: 96, offset: 95 })
 		const tail = present(session.tailRequest(), 'tail')
-		expect(tail.url).toBe('api/runs/run-1/log?offset=96&limit=500&instance=coder-1')
+		expect(tail.url).toBe('api/runs/run-1/log?offset=96&limit=200&instance=coder-1')
 		const appended = session.receive(tail, windowBody([callEvent(96, 'coder', { roleId: 'coder-1' })], 97, 96), null)
 		expect(appended.status).toBe('accepted')
 		expect(session.view().transcript.map((turn) => turn.eventIndex)).toEqual([95, 96])
@@ -513,13 +513,13 @@ describe('log paging', () => {
 		const session = sessionFor([callEvent(95, 'coder', { roleId: 'coder-1' })], { total: 96, offset: 95 })
 		const tail = present(session.tailRequest(), 'tail')
 		expect(tail.scopeRoleId).toBeNull()
-		expect(tail.url).toBe('api/runs/run-1/log?offset=96&limit=500')
+		expect(tail.url).toBe('api/runs/run-1/log?offset=96&limit=200')
 		const appended = session.receive(tail, windowBody([callEvent(96, 'coder', { roleId: 'coder-1' })], 97, 96), null)
 		expect(appended.status).toBe('accepted')
 		expect(session.view().transcript.map((turn) => turn.eventIndex)).toEqual([95, 96])
 	})
 
-	test('endpoint sizes show up in requests: probe one, window 200, older 200, tail 500', () => {
+	test('endpoint sizes show up in requests: probe one, window 200, older 200, tail 200', () => {
 		const session = createInspectorSession()
 		const probe = present(session.start('run-1'), 'probe')
 		expect(probe.kind).toBe('probe')
@@ -533,7 +533,7 @@ describe('log paging', () => {
 		expect(older.url).toBe('api/runs/run-1/log?offset=600&limit=200')
 		const tail = present(session.tailRequest(), 'tail')
 		expect(tail.kind).toBe('tail')
-		expect(tail.url).toBe('api/runs/run-1/log?offset=1000&limit=500')
+		expect(tail.url).toBe('api/runs/run-1/log?offset=1000&limit=200')
 	})
 
 	test('a request carries its response kind, and a forged kind is rejected', () => {
@@ -682,6 +682,11 @@ describe('wire-detail cache', () => {
 		session.receiveWire(request, true, { index: 3, detailSections: sections })
 		expect(session.view().wireDetail(3)).toEqual({ status: 'ready', sections })
 		expect(session.wireRequest(3)).toBeNull()
+	})
+
+	test('a scoped wire request carries the instance on its detail URL', () => {
+		const session = sessionFor([callEvent(1, 'planner', { roleId: 'planner-0-1' })], { scopedRoleId: 'planner-0-1' })
+		expect(present(session.wireRequest(1), 'wire request').url).toBe('api/runs/run-1/log?detail=1&instance=planner-0-1')
 	})
 
 	test('an explicit null detailSections caches as ready-null', () => {

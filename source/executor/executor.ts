@@ -16,7 +16,7 @@ import type { InterruptQueue } from './interrupts.js'
 import type { OperatorPauseQueue } from './operator-pause.js'
 import type { LlmCaller } from './llm.js'
 import type { LoadedGuild } from './loader.js'
-import type { AppendLog, DeleteCheckpoint, ReadRunLogEvents, RunDirectory, WriteCheckpoint, WriteMeta } from './persistence.js'
+import type { AppendLog, DeleteCheckpoint, MaterializeRunLogEvent, ReadRunLogEvents, RunDirectory, WriteCheckpoint, WriteMeta } from './persistence.js'
 import type { ReadProjectDoc } from './project-docs.js'
 import { resumeRoleStack } from './resume.js'
 import { createRoleRegistry } from './role-registry.js'
@@ -56,6 +56,7 @@ export interface ExecutorDependencies {
 	readPriorRootSnapshot: ReadPriorRootSnapshot
 	// The run's existing log events, read at resume so a pending invocation whose terminal was already durable is reconciled without re-dispatching or duplicating the terminal.
 	readRunLogEvents: ReadRunLogEvents
+	materializeRunLogEvent: MaterializeRunLogEvent
 	// The run-scoped base commit state, created by the caller so the service can share it with the git tool handlers; runExecutor records the starting base and resumeExecutor restores it from the checkpoint.
 	baseTracker: RunBaseTracker
 	// The leaf that reads the workspace's git state once at run start (git-state.ts), closed over the workspace root by the service. runExecutor uses it to record the base and build the entry role's git notice.
@@ -90,6 +91,7 @@ function buildEngineDependencies(deps: ExecutorDependencies, input: EngineDepend
 		appendLog: deps.appendLog,
 		runId: input.runId,
 		readRunLogEvents: deps.readRunLogEvents,
+		materializeRunLogEvent: deps.materializeRunLogEvent,
 		toolPlatform: deps.toolPlatform,
 		invocationJournal: createInvocationJournal(deps.appendLog),
 		humanBackend: deps.humanBackend,

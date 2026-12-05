@@ -29,6 +29,11 @@ describe('run manifest', () => {
 		expect(classifyManifestText(text)).toBe('current')
 	})
 
+	test('adds the additive v2 log format field only when asked', () => {
+		expect(JSON.parse(serializeRunManifest(2))).toEqual({ version: RUN_MANIFEST_VERSION, logFormat: 2 })
+		expect(classifyManifestText(serializeRunManifest(2))).toBe('current')
+	})
+
 	test('classifies absence, malformed JSON, and unsupported versions', () => {
 		expect(classifyManifestText(null)).toBe('missing')
 		expect(classifyManifestText('{not json')).toBe('malformed')

@@ -107,6 +107,7 @@ function createHarness(options: {
 			return text === undefined ? null : logStatFor(text)
 		},
 		readRunMetaText: (runId) => metas.get(runId) ?? null,
+		materializeRunLogEvent: (_runId, event) => event,
 	})
 	const core = createTaskThreadCoreReader({
 		readRunMetaTextById: (runId) => metas.get(runId) ?? null,

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { LogEvent } from '../../executor/types.js'
-import { filterLogEventsForInstance, foldLlmCallSent, paginateLogEvents } from './index.js'
+import { filterLogEventsForInstance, foldLlmCallSent, paginateLogEvents, roleLifecycleEventsForScope, withoutProviderFailureDetail } from './index.js'
 
 function defined<T>(value: T | undefined, label: string): T {
 	if (value === undefined) throw new Error(`${label} is undefined`)
@@ -278,5 +278,36 @@ describe('filterLogEventsForInstance', () => {
 	test('returns an empty list for an empty or unknown instance id', () => {
 		expect(filterLogEventsForInstance(ancestryLog(), '')).toEqual([])
 		expect(filterLogEventsForInstance(ancestryLog(), 'missing-9')).toEqual([])
+	})
+})
+
+describe('roleLifecycleEventsForScope', () => {
+	function roleStart(seq: number, roleId: string, parentRoleId?: string): LogEvent {
+		return { timestamp: `t${seq}`, type: 'role_start', seq, payload: { roleId, depth: parentRoleId === undefined ? 0 : 1, ...(parentRoleId !== undefined ? { parentRoleId } : {}) } }
+	}
+
+	test('returns the scoped role and ancestor lifecycle events', () => {
+		const root = roleStart(0, 'root')
+		const child = roleStart(1, 'child', 'root')
+		const grand = roleStart(2, 'grand', 'child')
+		const childFinished = { timestamp: 't3', type: 'role_finished', seq: 3, payload: { roleId: 'child' } }
+		const events = roleLifecycleEventsForScope([root, child, grand, childFinished], 'grand')
+		expect(events?.map((event) => event.seq).sort((left, right) => (left ?? 0) - (right ?? 0))).toEqual([0, 1, 2, 3])
+	})
+
+	test('returns null when the scoped role is absent and stops at a missing ancestor', () => {
+		expect(roleLifecycleEventsForScope([roleStart(0, 'root')], 'missing')).toBeNull()
+		const orphan = roleStart(1, 'child', 'missing-parent')
+		expect(roleLifecycleEventsForScope([orphan], 'child')?.map((event) => event.seq)).toEqual([1])
+	})
+})
+
+describe('withoutProviderFailureDetail', () => {
+	test('drops only the provider detail body while preserving identity fields', () => {
+		const event: LogEvent = { timestamp: 't', type: 'provider_failure', seq: 4, payload: { roleId: 'r', message: 'm', detail: 'SECRET' } }
+		const sanitized = withoutProviderFailureDetail(event)
+		expect(sanitized.seq).toBe(4)
+		expect(sanitized.payload).toEqual({ roleId: 'r', message: 'm' })
+		expect(event.payload).toEqual({ roleId: 'r', message: 'm', detail: 'SECRET' })
 	})
 })

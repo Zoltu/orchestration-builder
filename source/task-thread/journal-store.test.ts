@@ -90,6 +90,7 @@ function createHarness(options: { journalText?: string, metaText?: string, logTe
 		},
 		readLogStat: () => state.logStat,
 		readRunMetaText: () => state.metaText,
+		materializeRunLogEvent: (_runId, event) => event,
 	})
 	return { store, state, writes, appends, logReadCount: () => logReadCount }
 }
@@ -354,7 +355,7 @@ describe('out-of-band termination', () => {
 		const tail = journalText === null
 			? { exists: false, endsWithNewline: false }
 			: { exists: true, endsWithNewline: journalText.endsWith('\n') }
-		const plan = planThreadJournalAppend(tail, () => harness.state.logText ?? '', harness.state.logStat, event)
+		const plan = planThreadJournalAppend(tail, () => harness.state.logText ?? '', harness.state.logStat, event, (target) => target)
 		if (plan.kind === 'none') return
 		if (plan.kind === 'rewrite') {
 			harness.state.journalText = plan.text
