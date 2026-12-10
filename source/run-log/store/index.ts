@@ -14,7 +14,8 @@ import { createMaterializationBudget, MATERIALIZATION_MAX_BYTES } from './materi
 export type RunLogAppender = (event: LogEvent) => void
 export type RunLogMaterializer = (event: LogEvent) => LogEvent
 export type ReadRunLogAgentText = (roleId: string) => string | null
-export const RUN_LOG_READ_MAX_BYTES = 64 * 1024 * 1024
+// Must exceed BODY_MAX_BYTES: an over-cap body stays inline, so an equal cap would make that log unreadable.
+export const RUN_LOG_READ_MAX_BYTES = 512 * 1024 * 1024
 
 export interface RunLogStore {
 	append: RunLogAppender
