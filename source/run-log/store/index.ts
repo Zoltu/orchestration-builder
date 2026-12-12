@@ -4,7 +4,7 @@ import { parseLogEventLine, parseLogEvents } from '../parse.js'
 import { isRoleIndexEvent, readAgentFileText, readRoleIndexText } from './agents.js'
 import { createRunBodyStore } from './body-store.js'
 import { DISPLAY_SKIPPED_BODY_PROPERTIES, materializeEvent as materializeEventWithBody, materializeEventForDisplay as materializeEventForDisplayWithBody, materializeEventWithBudget } from './event-bodies.js'
-import { isV2RunLog, RUN_LOG_FILE_NAME, RUN_LOG_FORMAT_VERSION, type RunLogFormatVersion } from './layout.js'
+import { isV2RunLog, readRunLogFormat, RUN_LOG_FILE_NAME, RUN_LOG_FORMAT_VERSION, type RunLogFormatVersion } from './layout.js'
 import { createLegacyV1RunLogStore } from './legacy-v1.js'
 import { createV2AppendLog } from './v2-writer.js'
 import type { ReadBody } from './event-bodies.js'
@@ -16,6 +16,12 @@ export type RunLogMaterializer = (event: LogEvent) => LogEvent
 export type ReadRunLogAgentText = (roleId: string) => string | null
 // Must exceed BODY_MAX_BYTES: an over-cap body stays inline, so an equal cap would make that log unreadable.
 export const RUN_LOG_READ_MAX_BYTES = 512 * 1024 * 1024
+// Legacy v1 logs predate the cap and can be larger; capping them would make an old in-flight run unresumable after an upgrade.
+export const LEGACY_RUN_LOG_READ_MAX_BYTES = Number.MAX_SAFE_INTEGER
+
+export function runLogReadMaxBytes(format: RunLogFormatVersion): number {
+	return format === RUN_LOG_FORMAT_VERSION ? RUN_LOG_READ_MAX_BYTES : LEGACY_RUN_LOG_READ_MAX_BYTES
+}
 
 export interface RunLogStore {
 	append: RunLogAppender
@@ -103,7 +109,8 @@ export class RunLogReadError extends Error {
 }
 
 export function readRunLogEventsRaw(runId: string, baseDir: string): LogEvent[] {
-	const result = readFileSafely(path.resolve(baseDir, runId, RUN_LOG_FILE_NAME), RUN_LOG_READ_MAX_BYTES)
+	const runDir = path.resolve(baseDir, runId)
+	const result = readFileSafely(path.resolve(runDir, RUN_LOG_FILE_NAME), runLogReadMaxBytes(readRunLogFormat(runDir)))
 	if (result.ok) return parseLogEvents(result.text)
 	if (result.reason === 'missing') return []
 	throw new RunLogReadError(result.reason === 'too-large' ? 'run log exceeds the safe read cap' : 'run log is not a readable regular file')

@@ -24,10 +24,12 @@ import {
 	readFileSafely,
 	readRunLogAgentText,
 	readRunLogEventsMaterialized,
+	readRunLogFormat,
 	ROLE_INDEX_FILE_NAME,
 	RUN_LOG_FILE_NAME,
 	RUN_LOG_READ_MAX_BYTES,
 	RUN_LOG_FORMAT_VERSION,
+	runLogReadMaxBytes,
 	RUN_MANIFEST_FILE_NAME,
 	serializeRunLogFormat,
 	sha256HexOfText,
@@ -209,13 +211,14 @@ function migrateRunLog(runId: string, runsDir: string): void {
 	const refusal = migrationRefusalReason(fs.existsSync(path.resolve(runDir, 'state.json')), metaStatusOf(runDir))
 	if (refusal !== null) throw new Error(`refusing to migrate run ${runId}: ${refusal}`)
 	const logPath = path.resolve(runDir, RUN_LOG_FILE_NAME)
-	const currentText = readSafeText(logPath, RUN_LOG_READ_MAX_BYTES)
+	const readMaxBytes = runLogReadMaxBytes(readRunLogFormat(runDir))
+	const currentText = readSafeText(logPath, readMaxBytes)
 	if (currentText === null) throw new Error(`run ${runId} has no readable ${RUN_LOG_FILE_NAME}`)
 	const currentEvents = parseLogEvents(currentText)
 	const currentHasBodyRefs = collectBodyRefs(currentEvents).length > 0
 	const legacyPath = path.resolve(runDir, LEGACY_LOG_FILE_NAME)
 	const legacyExists = fs.existsSync(legacyPath)
-	const legacyText = legacyExists ? readSafeText(legacyPath, RUN_LOG_READ_MAX_BYTES) : null
+	const legacyText = legacyExists ? readSafeText(legacyPath, readMaxBytes) : null
 	if (legacyExists && legacyText === null) throw new Error(`existing ${LEGACY_LOG_FILE_NAME} is unreadable`)
 	const sourceText = currentHasBodyRefs && legacyText !== null ? legacyText : currentText
 	if (!currentHasBodyRefs && legacyText !== null && legacyText !== currentText) {

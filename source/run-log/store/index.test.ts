@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import type { LogEvent } from '../../executor/types.js'
 import { AGENT_FILE_MAX_BYTES } from './agents.js'
 import { BODY_MAX_BYTES } from './body-store.js'
-import { RUN_LOG_READ_MAX_BYTES, materializeEventsForFormat } from './index.js'
+import { LEGACY_RUN_LOG_READ_MAX_BYTES, RUN_LOG_READ_MAX_BYTES, materializeEventsForFormat, runLogReadMaxBytes } from './index.js'
 
 const REF = `sha256:${'a'.repeat(64)}`
 
@@ -15,6 +15,11 @@ describe('run-log read cap', () => {
 		expect(RUN_LOG_READ_MAX_BYTES).toBe(512 * 1024 * 1024)
 		expect(RUN_LOG_READ_MAX_BYTES).toBeGreaterThan(BODY_MAX_BYTES)
 		expect(RUN_LOG_READ_MAX_BYTES).toBeGreaterThan(AGENT_FILE_MAX_BYTES)
+	})
+
+	test('leaves legacy v1 logs uncapped so pre-v2 runs stay resumable', () => {
+		expect(runLogReadMaxBytes(1)).toBe(LEGACY_RUN_LOG_READ_MAX_BYTES)
+		expect(runLogReadMaxBytes(2)).toBe(RUN_LOG_READ_MAX_BYTES)
 	})
 })
 
