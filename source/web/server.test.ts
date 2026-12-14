@@ -1080,7 +1080,7 @@ describe('GET /api/config', () => {
 		const response = await handler(get('/api/config'))
 		expect(response.status).toBe(200)
 		const config = await response.json()
-		expect(config.model).toEqual({ name: 'qwen3.6:35b', contextWindow: 262144 })
+		expect(config.model).toEqual({ name: 'qwen3.6:35b', apiBase: 'http://llama-server:8080/v1', contextWindow: 262144 })
 		expect(config.executor).toEqual({
 			maxAgentDepth: 8,
 			defaultToolTimeoutSeconds: 30,
@@ -1101,15 +1101,14 @@ describe('GET /api/config', () => {
 		expect(config.build).toEqual({ sha: '9f3a2b7c4d1e5a6b', builtAt: '2026-09-25T12:00:00Z' })
 	})
 
-	test('structurally omits apiKey and apiBase from the response', async () => {
+	test('includes the provider base URL but structurally omits the api key from the response', async () => {
 		const { handler } = createHandlerHarness()
 		const response = await handler(get('/api/config'))
 		const config = await response.json()
 		expect(config.model).not.toHaveProperty('apiKey')
-		expect(config.model).not.toHaveProperty('apiBase')
+		expect(config.model.apiBase).toBe('http://llama-server:8080/v1')
 		const serialized = JSON.stringify(config)
 		expect(serialized).not.toContain('secret-key')
-		expect(serialized).not.toContain('llama-server')
 	})
 
 	test('includes the entry role and every role declared in the Guild', async () => {

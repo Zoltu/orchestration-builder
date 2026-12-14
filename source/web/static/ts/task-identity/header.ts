@@ -1,19 +1,22 @@
-// The task-identity header above the Watch stage. It renders the generated summary when one is ready, the deterministic identity otherwise, and a fallback label while the thread is loading or unreadable so the bar is never blank. All fields are plain text nodes; no prose from the thread goes through an HTML path here.
+// The task-identity header above the Watch stage. It renders the generated summary when one is ready, the deterministic identity otherwise, and a fallback label while the thread is loading or unreadable so the bar is never blank. The title and machine fields stay text nodes; the task and feedback prose goes through the supplied sanitized Markdown renderer so links and formatting survive.
 
-import type { LooseH, Vnode } from '../../vendor/hyperapp.js'
+import type { LooseH, Vnode, VnodeChildInput } from '../../vendor/hyperapp.js'
 import { effortDescription, effortLabel, involvementDescription, involvementLabel, isEffort, isInvolvement } from '../run-levels.js'
 import type { TaskLineage, TaskThreadResponse } from './wire.js'
 
+type RenderMarkdown = (text: string) => VnodeChildInput
+
 export const TASK_IDENTITY_FALLBACK_TITLE_MAX_CHARS = 160
+
+const FEEDBACK_ENTRY_KINDS: ReadonlySet<string> = new Set(['answer', 'inquiry', 'plan_modification'])
 
 export interface TaskIdentityFallback {
 	title: string
 	description: string | null
 }
 
-export interface TaskIdentityHumanChip {
+export interface TaskIdentityFeedback {
 	entryId: string
-	label: string
 	text: string
 }
 
@@ -33,11 +36,13 @@ export interface TaskIdentityHeaderDescriptor {
 	effort: TaskIdentityLevelDisplay | null
 	involvement: TaskIdentityLevelDisplay | null
 	currentTask: string | null
+	currentTaskEntryId: string | null
 	originalTask: string | null
+	originalTaskEntryId: string | null
 	continuationCount: number
 	resumeCount: number
 	lineageWarning: TaskIdentityHeaderWarning | null
-	latestHuman: TaskIdentityHumanChip | null
+	feedback: TaskIdentityFeedback | null
 	summaryPending: boolean
 	usingFallback: boolean
 }
@@ -54,7 +59,8 @@ export interface TaskIdentityHeaderInput {
 export interface TaskIdentityHeaderProps {
 	descriptor: TaskIdentityHeaderDescriptor
 	onOpenHistory: unknown
-	onLatestHuman?: unknown
+	onOpenEntry?: (entryId: string) => unknown
+	renderMarkdown?: RenderMarkdown
 	historyEnabled?: boolean
 }
 
@@ -87,14 +93,16 @@ function lineageWarning(lineage: TaskLineage): TaskIdentityHeaderWarning | null 
 	return { text: 'Lineage incomplete', title: reasons.join('; ') }
 }
 
-function latestHumanChip(thread: TaskThreadResponse): TaskIdentityHumanChip | null {
+function feedbackFor(thread: TaskThreadResponse, currentTask: string | null): TaskIdentityFeedback | null {
 	const latest = thread.identity.latestHumanEvent
-	if (latest === null) return null
-	return {
-		entryId: latest.entryId,
-		label: latest.label,
-		text: latest.text,
-	}
+	if (latest === null || !FEEDBACK_ENTRY_KINDS.has(latest.kind)) return null
+	const text = thread.entries.find((candidate) => candidate.id === latest.entryId)?.text ?? latest.text
+	if (text === currentTask) return null
+	return { entryId: latest.entryId, text }
+}
+
+function taskEntryId(thread: TaskThreadResponse, runId: string): string {
+	return thread.entries.find((entry) => entry.kind === 'task' && entry.runId === runId)?.id ?? `task:${runId}`
 }
 
 function effortDisplay(value: string | null): TaskIdentityLevelDisplay | null {
@@ -119,11 +127,13 @@ export function deriveTaskIdentityHeader(input: TaskIdentityHeaderInput): TaskId
 			effort,
 			involvement,
 			currentTask: null,
+			currentTaskEntryId: null,
 			originalTask: null,
+			originalTaskEntryId: null,
 			continuationCount: 0,
 			resumeCount: 0,
 			lineageWarning: null,
-			latestHuman: null,
+			feedback: null,
 			summaryPending: input.summaryRequestPending && !input.summaryRequestFailed,
 			usingFallback: true,
 		}
@@ -143,25 +153,29 @@ export function deriveTaskIdentityHeader(input: TaskIdentityHeaderInput): TaskId
 		effort,
 		involvement,
 		currentTask,
+		currentTaskEntryId: identity.currentTask === null ? null : taskEntryId(thread, identity.currentTask.runId),
 		originalTask,
+		originalTaskEntryId: originalTask === null || identity.originalTask === null ? null : taskEntryId(thread, identity.originalTask.runId),
 		continuationCount: identity.lineage.continuationCount,
 		resumeCount: identity.lineage.resumeCount,
 		lineageWarning: lineageWarning(identity.lineage),
-		latestHuman: latestHumanChip(thread),
+		feedback: feedbackFor(thread, currentTask),
 		summaryPending: !input.summaryRequestFailed && (input.summaryRequestPending || thread.summaryState === 'pending'),
 		usingFallback: false,
 	}
 }
 
-function TaskLine(h: LooseH, label: string, text: string): Vnode {
-	return h('p', { class: 'task-identity-task' }, [
+function TaskLine(h: LooseH, label: string, text: string, entryId: string | null, renderMarkdown: RenderMarkdown, onclick: unknown): Vnode {
+	return h('button', { type: 'button', class: 'task-identity-task', title: text, 'data-entry-id': entryId ?? '', onclick }, [
 		h('span', { class: 'task-identity-task-label' }, label),
-		h('span', { class: 'task-identity-task-text', title: text }, text),
+		h('span', { class: 'task-identity-task-text markdown' }, renderMarkdown(text)),
 	])
 }
 
 export function TaskIdentityHeader(h: LooseH, props: TaskIdentityHeaderProps): Vnode {
 	const descriptor = props.descriptor
+	const renderMarkdown: RenderMarkdown = props.renderMarkdown ?? ((text) => text)
+	const openEntry = (entryId: string | null): unknown => entryId === null ? props.onOpenHistory : props.onOpenEntry === undefined ? props.onOpenHistory : props.onOpenEntry(entryId)
 	const children: Vnode[] = []
 	const titleBlockChildren: Vnode[] = [
 		h('h2', { class: descriptor.usingFallback ? 'task-identity-title task-identity-title--fallback' : 'task-identity-title', title: descriptor.title }, descriptor.title),
@@ -183,19 +197,10 @@ export function TaskIdentityHeader(h: LooseH, props: TaskIdentityHeaderProps): V
 		h('div', { class: 'task-identity-actions' }, actionChildren),
 	]))
 	const taskChildren: Vnode[] = []
-	if (descriptor.currentTask !== null) taskChildren.push(TaskLine(h, 'Current task', descriptor.currentTask))
-	if (descriptor.originalTask !== null) taskChildren.push(TaskLine(h, 'Original task', descriptor.originalTask))
+	if (descriptor.originalTask !== null) taskChildren.push(TaskLine(h, 'Original task', descriptor.originalTask, descriptor.originalTaskEntryId, renderMarkdown, openEntry(descriptor.originalTaskEntryId)))
+	if (descriptor.currentTask !== null) taskChildren.push(TaskLine(h, 'Current task', descriptor.currentTask, descriptor.currentTaskEntryId, renderMarkdown, openEntry(descriptor.currentTaskEntryId)))
+	if (descriptor.feedback !== null) taskChildren.push(TaskLine(h, 'Feedback', descriptor.feedback.text, descriptor.feedback.entryId, renderMarkdown, openEntry(descriptor.feedback.entryId)))
 	if (taskChildren.length > 0) children.push(h('div', { class: 'task-identity-tasks' }, taskChildren))
-	const latest = descriptor.latestHuman
-	if (latest !== null) {
-		const onclick = props.onLatestHuman === undefined ? props.onOpenHistory : props.onLatestHuman
-		children.push(h('div', { class: 'task-identity-human-row' }, [
-			h('button', { type: 'button', class: 'task-identity-human-chip', title: `${latest.label}: ${latest.text}`, 'data-entry-id': latest.entryId, onclick }, [
-				h('span', { class: 'task-identity-human-label' }, latest.label),
-				h('span', { class: 'task-identity-human-text' }, latest.text),
-			]),
-		]))
-	}
 	const lineageChildren: Vnode[] = [
 		h('span', { class: 'task-identity-chip', title: 'Continuations in this task\u2019s lineage' }, pluralCount(descriptor.continuationCount, 'continuation', 'continuations')),
 		h('span', { class: 'task-identity-chip', title: 'Resumes recorded across this lineage' }, pluralCount(descriptor.resumeCount, 'resume', 'resumes')),

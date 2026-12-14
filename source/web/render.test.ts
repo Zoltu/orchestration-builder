@@ -533,9 +533,9 @@ function sampleDeployment(overrides: Partial<DeploymentConfig> = {}): Deployment
 }
 
 describe('renderConfig', () => {
-	test('shapes the model name and context window, executor budgets, entry role, and role tool lists', () => {
+	test('shapes the model name, provider base URL, context window, executor budgets, entry role, and role tool lists', () => {
 		const view = renderConfig(sampleGuildConfig(), sampleDeployment(), {}, null)
-		expect(view.model).toEqual({ name: 'qwen3.6:35b', contextWindow: 262144 })
+		expect(view.model).toEqual({ name: 'qwen3.6:35b', apiBase: 'http://llama-server:8080/v1', contextWindow: 262144 })
 		expect(view.executor).toEqual({
 			maxAgentDepth: 8,
 			defaultToolTimeoutSeconds: 30,
@@ -548,13 +548,12 @@ describe('renderConfig', () => {
 		})
 	})
 
-	test('structurally omits apiKey and apiBase from the view', () => {
+	test('includes the provider base URL but structurally omits the api key from the view', () => {
 		const view = renderConfig(sampleGuildConfig(), sampleDeployment(), {}, null)
 		expect(view.model).not.toHaveProperty('apiKey')
-		expect(view.model).not.toHaveProperty('apiBase')
+		expect(view.model.apiBase).toBe('http://llama-server:8080/v1')
 		const serialized = JSON.stringify(view)
 		expect(serialized).not.toContain('secret-key')
-		expect(serialized).not.toContain('llama-server')
 	})
 
 	test('omits empty roles', () => {

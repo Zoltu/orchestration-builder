@@ -357,11 +357,18 @@ body {
 	white-space: nowrap;
 }
 
-/* The serving image's build identifier (short sha + built date): the least urgent thing in the bar, so faint microcopy after the nav, matching the run microcopy's size. */
+/* The selected model/provider and the serving image's build identifier: ambient deployment metadata after the nav, at the run microcopy's size and faint enough not to compete. */
+.topbar-model,
 .topbar-build {
 	font-size: 0.72rem;
 	opacity: 0.55;
 	white-space: nowrap;
+}
+
+.topbar-model {
+	max-width: 30rem;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 .topbar-nav {
@@ -1781,25 +1788,20 @@ li:last-child {
 	white-space: nowrap;
 }
 
-.task-identity-history-button,
-.task-identity-human-chip {
+.task-identity-history-button {
+	padding: 0.25rem var(--space-3);
 	border: 1px solid var(--color-border-strong);
 	border-radius: var(--radius-sm);
 	background: var(--color-surface);
 	color: var(--color-text);
 	font-family: var(--font-body);
 	font-size: 0.8rem;
+	font-weight: 500;
+	white-space: nowrap;
 	cursor: pointer;
 }
 
-.task-identity-history-button {
-	padding: 0.25rem var(--space-3);
-	font-weight: 500;
-	white-space: nowrap;
-}
-
-.task-identity-history-button:hover,
-.task-identity-human-chip:hover {
+.task-identity-history-button:hover {
 	background: var(--color-accent-soft);
 	border-color: var(--color-accent);
 	color: var(--color-accent);
@@ -1818,6 +1820,21 @@ li:last-child {
 	flex-wrap: wrap;
 	gap: var(--space-1) var(--space-2);
 	min-width: 0;
+	width: 100%;
+	padding: var(--space-1) var(--space-2);
+	border: 1px solid transparent;
+	border-radius: var(--radius-sm);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.task-identity-task:hover,
+.task-identity-task:focus-visible {
+	background: var(--color-accent-soft);
+	border-color: var(--color-accent);
 }
 
 .task-identity-task-label {
@@ -1835,38 +1852,14 @@ li:last-child {
 	min-width: 0;
 	overflow-wrap: anywhere;
 	display: -webkit-box;
-	-webkit-line-clamp: 2;
+	-webkit-line-clamp: 3;
 	-webkit-box-orient: vertical;
 	overflow: hidden;
-	line-height: 1.4;
-	max-height: 2.8em;
+	max-height: calc(1.5em * 3);
 }
 
-.task-identity-human-row {
-	min-width: 0;
-}
-
-.task-identity-human-chip {
-	display: inline-flex;
-	align-items: baseline;
-	gap: var(--space-2);
-	max-width: 100%;
-	padding: var(--space-1) var(--space-3);
-	text-align: left;
-}
-
-.task-identity-human-label {
-	flex: 0 0 auto;
-	font-size: 0.72rem;
-	font-weight: 600;
-	color: var(--color-accent);
-}
-
-.task-identity-human-text {
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+.task-identity-task-text.markdown p {
+	margin: 0;
 }
 
 .task-identity-lineage {
@@ -1914,10 +1907,27 @@ li:last-child {
 	display: flex;
 	flex-direction: column;
 	width: min(46rem, 100%);
+	min-width: min(20rem, 100%);
+	max-width: 100%;
 	height: 100%;
 	background: var(--color-surface);
 	border-left: 1px solid var(--color-border-strong);
 	box-shadow: -12px 0 32px rgba(16, 24, 40, 0.28);
+}
+
+.task-history-resize-handle {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	left: -4px;
+	width: 8px;
+	cursor: ew-resize;
+	touch-action: none;
+}
+
+.task-history-resize-handle:hover,
+.task-history-resize-handle:active {
+	background: var(--color-accent-soft);
 }
 
 .task-history-head {
@@ -2158,6 +2168,18 @@ li:last-child {
 
 .task-history-entry--system-resume {
 	border-left-color: var(--color-success);
+}
+
+.task-history-entry--resume-summary {
+	padding: var(--space-1) var(--space-2);
+	border-left-color: var(--color-success);
+	background: transparent;
+	color: var(--color-text-subtle);
+	font-size: 0.78rem;
+}
+
+.task-history-resume-summary {
+	margin: 0;
 }
 
 .task-history-entry--system-failure,

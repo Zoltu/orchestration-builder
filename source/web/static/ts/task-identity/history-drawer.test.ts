@@ -333,6 +333,51 @@ describe('TaskHistoryDrawer', () => {
 		expect(allByTag(view, 'button').some((button) => button.props.class === 'task-history-load-older')).toBe(false)
 	})
 
+	test('collapses consecutive resume cards into one duration summary', () => {
+		const resume = (id: string, sequence: number, timestamp: string): TaskThreadEntry => entry({ id, sequence, runId: 'run-current', timestamp, kind: 'system', actor: 'system', label: 'Resumed', text: 'Run resumed from its checkpoint.', systemKind: 'resume' })
+		const view = renderDrawer({
+			thread: thread([
+				resume('resume-1', 0, '2026-01-01T00:00:00.000Z'),
+				resume('resume-2', 1, '2026-01-01T00:01:00.000Z'),
+				resume('resume-3', 2, '2026-01-01T00:02:00.000Z'),
+			]),
+			loadState: 'ready',
+			renderMarkdown: markers([]),
+			onClose: 'close',
+		})
+		const summaries = allByTag(view, 'p').filter((paragraph) => paragraph.props.class === 'task-history-resume-summary')
+		expect(summaries.map(allText)).toEqual(['Resumed 3 times over 2 minutes'])
+		expect(allByTag(view, 'li').filter((item) => item.props.class === 'task-history-entry task-history-entry--system task-history-entry--system-resume')).toHaveLength(0)
+	})
+
+	test('rounds the resume span to the nearest second, minute, hour, or day', () => {
+		const summary = (start: string, end: string): string => {
+			const resume = (id: string, sequence: number, timestamp: string): TaskThreadEntry => entry({ id, sequence, runId: 'run-current', timestamp, kind: 'system', actor: 'system', label: 'Resumed', text: 'Run resumed from its checkpoint.', systemKind: 'resume' })
+			const view = renderDrawer({ thread: thread([resume('resume-1', 0, start), resume('resume-2', 1, end)]), loadState: 'ready', renderMarkdown: markers([]), onClose: 'close' })
+			return allByTag(view, 'p').filter((paragraph) => paragraph.props.class === 'task-history-resume-summary').map(allText)[0] ?? ''
+		}
+		expect(summary('2026-01-01T00:00:00.000Z', '2026-01-01T00:00:30.000Z')).toBe('Resumed 2 times over 30 seconds')
+		expect(summary('2026-01-01T00:00:00.000Z', '2026-01-01T00:01:30.000Z')).toBe('Resumed 2 times over 2 minutes')
+		expect(summary('2026-01-01T00:00:00.000Z', '2026-01-01T01:30:00.000Z')).toBe('Resumed 2 times over 2 hours')
+		expect(summary('2026-01-01T00:00:00.000Z', '2026-01-02T06:00:00.000Z')).toBe('Resumed 2 times over 1 day')
+	})
+
+	test('keeps a lone resume card and does not collapse across another entry', () => {
+		const resume = (id: string, sequence: number, timestamp: string): TaskThreadEntry => entry({ id, sequence, runId: 'run-current', timestamp, kind: 'system', actor: 'system', label: 'Resumed', text: 'Run resumed from its checkpoint.', systemKind: 'resume' })
+		const view = renderDrawer({
+			thread: thread([
+				resume('resume-1', 0, '2026-01-01T00:00:00.000Z'),
+				entry({ id: 'answer-1', sequence: 1, runId: 'run-current', kind: 'answer', actor: 'human', label: 'Answer' }),
+				resume('resume-2', 2, '2026-01-01T00:02:00.000Z'),
+			]),
+			loadState: 'ready',
+			renderMarkdown: markers([]),
+			onClose: 'close',
+		})
+		expect(allByTag(view, 'p').some((paragraph) => paragraph.props.class === 'task-history-resume-summary')).toBe(false)
+		expect(allByTag(view, 'li').filter((item) => item.props.class === 'task-history-entry task-history-entry--system task-history-entry--system-resume')).toHaveLength(2)
+	})
+
 	test('Close and the backdrop both invoke the close handler', () => {
 		const view = renderDrawer({
 			thread: thread([entry()]),
@@ -344,6 +389,21 @@ describe('TaskHistoryDrawer', () => {
 		expect(close === undefined ? null : close.props.onclick).toBe('close')
 		const backdrop = allByTag(view, 'div').find((node) => node.props.class === 'task-history-backdrop')
 		expect(backdrop === undefined ? null : backdrop.props.onclick).toBe('close')
+	})
+
+	test('renders the resized width and exposes the left-edge resize handle', () => {
+		const view = renderDrawer({
+			thread: thread([entry()]),
+			loadState: 'ready',
+			renderMarkdown: markers([]),
+			onClose: 'close',
+			width: 640,
+			onResizeStart: 'resize',
+		})
+		const drawer = allByTag(view, 'section').find((section) => section.props.class === 'task-history-drawer')
+		expect(drawer?.props.style).toEqual({ width: '640px' })
+		const handle = allByTag(view, 'div').find((node) => node.props.class === 'task-history-resize-handle')
+		expect(handle?.props.onpointerdown).toBe('resize')
 	})
 })
 
@@ -360,6 +420,9 @@ describe('createTaskHistoryDrawerRenderer', () => {
 		expect(renderer.render(fakeH, { ...props, summaryRequestPending: true })).not.toBe(first)
 		expect(renderer.render(fakeH, { ...props, olderLoadState: 'loading' })).not.toBe(first)
 		expect(renderer.render(fakeH, { ...props, onLoadOlder: 'load-older' })).not.toBe(first)
+		const resized = renderer.render(fakeH, { ...props, width: 640 })
+		expect(resized).not.toBe(first)
+		expect(renderer.render(fakeH, { ...props, width: 640, onResizeStart: 'resize' })).not.toBe(resized)
 	})
 
 	test('clear forces a fresh vnode for the same props', () => {

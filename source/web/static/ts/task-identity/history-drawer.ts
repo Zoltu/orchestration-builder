@@ -10,13 +10,25 @@ type RenderMarkdown = (text: string) => VnodeChildInput
 
 const TASK_HISTORY_HEADING_ID = 'task-history-heading'
 
+interface CollapsedResumeSummary {
+	collapsedResumes: true
+	id: string
+	text: string
+}
+
+type TaskHistoryEntryView = TaskThreadEntry | CollapsedResumeSummary
+
 export interface TaskHistoryRunGroup {
 	runId: string
-	entries: TaskThreadEntry[]
+	entries: TaskHistoryEntryView[]
 	effort: EffortLevel | null
 	involvement: InvolvementLevel | null
 	isRoot: boolean
 	isCurrent: boolean
+}
+
+function isCollapsedResumeSummary(entry: TaskHistoryEntryView): entry is CollapsedResumeSummary {
+	return 'collapsedResumes' in entry
 }
 
 export interface TaskHistoryDrawerProps {
@@ -30,6 +42,8 @@ export interface TaskHistoryDrawerProps {
 	onLoadOlder?: unknown
 	summaryRequestPending?: boolean
 	summaryRequestFailed?: boolean
+	width?: number | null
+	onResizeStart?: unknown
 }
 
 function findGroupIndex(groups: readonly TaskHistoryRunGroup[], runId: string): number {
@@ -67,8 +81,63 @@ function groupTaskThreadEntries(thread: TaskThreadResponse): TaskHistoryRunGroup
 	for (const group of groups) {
 		group.isRoot = group.runId === thread.identity.lineage.rootRunId
 		group.isCurrent = group.runId === thread.runId
+		group.entries = collapseConsecutiveResumes(group.entries)
 	}
 	return groups
+}
+
+function isResumeEntry(entry: TaskHistoryEntryView): entry is TaskThreadEntry {
+	return !isCollapsedResumeSummary(entry) && entry.kind === 'system' && entry.systemKind === 'resume'
+}
+
+function pluralUnit(value: number, unit: string): string {
+	return `${value} ${unit}${value === 1 ? '' : 's'}`
+}
+
+function resumeSpan(start: string, end: string): string {
+	const startMs = Date.parse(start)
+	const endMs = Date.parse(end)
+	const elapsedMs = Number.isNaN(startMs) || Number.isNaN(endMs) ? 0 : Math.max(0, endMs - startMs)
+	const seconds = Math.round(elapsedMs / 1000)
+	if (seconds < 60) return pluralUnit(seconds, 'second')
+	const minutes = Math.round(seconds / 60)
+	if (minutes < 60) return pluralUnit(minutes, 'minute')
+	const hours = Math.round(minutes / 60)
+	if (hours < 24) return pluralUnit(hours, 'hour')
+	return pluralUnit(Math.round(hours / 24), 'day')
+}
+
+function collapseConsecutiveResumes(entries: TaskHistoryEntryView[]): TaskHistoryEntryView[] {
+	const collapsed: TaskHistoryEntryView[] = []
+	let index = 0
+	while (index < entries.length) {
+		const first = entries[index]
+		if (first === undefined || !isResumeEntry(first)) {
+			if (first !== undefined) collapsed.push(first)
+			index++
+			continue
+		}
+		let lastIndex = index
+		while (lastIndex + 1 < entries.length) {
+			const next = entries[lastIndex + 1]
+			if (next === undefined || !isResumeEntry(next)) break
+			lastIndex++
+		}
+		const count = lastIndex - index + 1
+		if (count === 1) {
+			collapsed.push(first)
+		} else {
+			const last = entries[lastIndex]
+			if (last === undefined || !isResumeEntry(last)) throw new Error('resume collapse lost its last entry')
+			collapsed.push({
+				collapsedResumes: true,
+				id: `resume-summary:${first.id}`,
+				text: `Resumed ${count} times over ${resumeSpan(first.timestamp, last.timestamp)}`,
+			})
+		}
+		index = lastIndex + 1
+	}
+	return collapsed
 }
 
 function actorLabel(entry: TaskThreadEntry): string {
@@ -113,10 +182,17 @@ function RunGroup(h: LooseH, group: TaskHistoryRunGroup, index: number, total: n
 	const levels: Vnode[] = []
 	if (group.effort !== null) levels.push(h('span', { class: 'run-effort-badge', title: effortDescription(group.effort) }, `effort ${effortLabel(group.effort)}`))
 	if (group.involvement !== null) levels.push(h('span', { class: 'run-involvement-badge', title: involvementDescription(group.involvement) }, `involvement ${involvementLabel(group.involvement)}`))
-	const entries: Vnode[] = group.entries.map((entry) => h('li', { class: entryClassName(entry), id: `task-history-entry-${entry.id}`, 'data-entry-id': entry.id, 'data-system-kind': entry.systemKind ?? '' }, [
-		entryMeta(h, entry),
-		...entryBody(h, entry, renderMarkdown),
-	]))
+	const entries: Vnode[] = group.entries.map((entry) => {
+		if (isCollapsedResumeSummary(entry)) {
+			return h('li', { class: 'task-history-entry task-history-entry--system task-history-entry--system-resume task-history-entry--resume-summary', id: `task-history-entry-${entry.id}` }, [
+				h('p', { class: 'task-history-resume-summary' }, entry.text),
+			])
+		}
+		return h('li', { class: entryClassName(entry), id: `task-history-entry-${entry.id}`, 'data-entry-id': entry.id, 'data-system-kind': entry.systemKind ?? '' }, [
+			entryMeta(h, entry),
+			...entryBody(h, entry, renderMarkdown),
+		])
+	})
 	return h('section', { class: 'task-history-run' }, [
 		h('header', { class: 'task-history-run-heading' }, [
 			h('span', { class: 'task-history-run-index' }, `Run ${index + 1} of ${total}`),
@@ -197,9 +273,11 @@ function drawerBody(h: LooseH, props: TaskHistoryDrawerProps): Vnode[] {
 
 // The Close button takes focus on mount; a full focus trap and shell inerting are deferred, so the drawer remains a keyboard-dismissable dialog without claiming to isolate background focus.
 function TaskHistoryDrawer(h: LooseH, props: TaskHistoryDrawerProps): Vnode {
+	const style = props.width === undefined || props.width === null ? undefined : { width: `${props.width}px` }
 	return h('div', { class: 'task-history-overlay' }, [
 		h('div', { class: 'task-history-backdrop', onclick: props.onClose }),
-		h('section', { class: 'task-history-drawer', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': TASK_HISTORY_HEADING_ID }, [
+		h('section', { class: 'task-history-drawer', style, role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': TASK_HISTORY_HEADING_ID }, [
+			h('div', { class: 'task-history-resize-handle', role: 'separator', 'aria-orientation': 'vertical', title: 'Drag to resize', onpointerdown: props.onResizeStart }),
 			h('header', { class: 'task-history-head' }, [
 				h('div', { class: 'task-history-heading-block' }, [
 					h('h2', { class: 'task-history-heading', id: TASK_HISTORY_HEADING_ID }, 'Tasks history'),
@@ -229,6 +307,8 @@ interface TaskHistoryDrawerCache {
 	onLoadOlder: unknown
 	summaryRequestPending: boolean
 	summaryRequestFailed: boolean
+	width: number | null
+	onResizeStart: unknown
 	vnode: Vnode
 }
 
@@ -250,7 +330,9 @@ export function createTaskHistoryDrawerRenderer(): TaskHistoryDrawerRenderer {
 				&& cached.onRetrySummary === props.onRetrySummary
 				&& cached.onLoadOlder === props.onLoadOlder
 				&& cached.summaryRequestPending === (props.summaryRequestPending === true)
-				&& cached.summaryRequestFailed === (props.summaryRequestFailed === true)) {
+				&& cached.summaryRequestFailed === (props.summaryRequestFailed === true)
+				&& cached.width === (props.width === undefined ? null : props.width)
+				&& cached.onResizeStart === props.onResizeStart) {
 				return cached.vnode
 			}
 			const vnode = TaskHistoryDrawer(h, props)
@@ -266,6 +348,8 @@ export function createTaskHistoryDrawerRenderer(): TaskHistoryDrawerRenderer {
 				onLoadOlder: props.onLoadOlder,
 				summaryRequestPending: props.summaryRequestPending === true,
 				summaryRequestFailed: props.summaryRequestFailed === true,
+				width: props.width === undefined ? null : props.width,
+				onResizeStart: props.onResizeStart,
 				vnode,
 			}
 			return vnode

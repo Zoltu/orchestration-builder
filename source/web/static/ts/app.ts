@@ -10,6 +10,7 @@ import { createAnimationFrameCoalescer } from './animation-frame-coalescer.js'
 import { createPollFetcher } from './poll-fetch.js'
 import { createLabelResolver, isLabelTier, isRoleOrder, TIER_VALUES } from './labels.js'
 import { buildInfoFromConfig, formatBuildLabel } from './build-info.js'
+import { modelInfoFromConfig } from './model-info.js'
 import { isLiveStatus, isSettledForPolling, isSuspendedStatus, isTerminalStatus, secondsBetweenIso, withLiveElapsed } from './interaction-model.js'
 import { derivePauseTargetRunId, deriveRunPauseKind, deriveRunSuspendedStatusLabel, deriveSuspendedStatusLabel, pauseFailureCopy, resolvePausePendingRunId } from './run-pause.js'
 import { suspensionNeedsAttention } from './suspension-status.js'
@@ -63,6 +64,7 @@ import type { QueueItemLike } from './queue-panel.js'
 import type { PendingQuestion, QuestionPrompt } from './question-prompt.js'
 import type { StreamClient, StreamDeltaMessage } from './stream-client.js'
 import type { BuildInfo } from './build-info.js'
+import type { ModelInfo } from './model-info.js'
 import { FORM_DRAFT_STORAGE_PREFIX, composeDraftMode, composeDraftModesEqual, createDraftStore, createLocalStorageTextStore, resolveComposeDraft } from './form-drafts.js'
 import type { ComposeDraft, ComposeDraftMode } from './form-drafts.js'
 
@@ -260,9 +262,10 @@ export interface ApplicationState {
 	// Whether the first run-list and queue polls have landed; the history empty state shows a loading indicator until both have.
 	runListLoaded: boolean
 	queueLoaded: boolean
-	// The label resolver and guild participant inventory are built once from `/api/config` (GotConfig); null/empty until that single load completes. `build` rides the same load: the image's build identifier for the top bar, and stays null when running from source without a baked build-info.json.
+	// The label resolver and guild participant inventory are built once from `/api/config` (GotConfig); null/empty until that single load completes. `modelInfo` and `build` ride the same load: the selected model and provider base URL, plus the image's build identifier, for the top bar. Both stay null when the response lacks them (or, for build, when running from source without a baked build-info.json).
 	labelResolver: LabelResolver | null
 	guildParticipants: Participant[]
+	modelInfo: ModelInfo | null
 	build: BuildInfo | null
 	flowTier: LabelTier
 	flowViewMode: FlowViewMode
@@ -389,8 +392,10 @@ export type NullPayloadEffect = [EffectRunner<null>, null]
 export type FaviconEffect = [EffectRunner<ApplicationState>, ApplicationState]
 export type TaskThreadRefetchEffect = [EffectRunner<{ runId: string }>, { runId: string }]
 export type TaskThreadTimedRefetchEffect = [EffectRunner<{ runId: string; delayMs: number }>, { runId: string; delayMs: number }]
+export type TaskHistoryScrollEffect = [EffectRunner<string>, string]
+export type TaskHistoryResizeEffect = [EffectRunner<PointerEvent>, PointerEvent]
 
-export type EffectItem = FetchEffect | NullPayloadEffect | FaviconEffect | TaskThreadRefetchEffect | TaskThreadTimedRefetchEffect
+export type EffectItem = FetchEffect | NullPayloadEffect | FaviconEffect | TaskThreadRefetchEffect | TaskThreadTimedRefetchEffect | TaskHistoryScrollEffect | TaskHistoryResizeEffect
 
 // --- Constants and formatting helpers --------------------------------------
 
@@ -460,8 +465,11 @@ const operationDetails = createOperationDetails({}, { maxEntries: 512, maxCharac
 // The LLM turn inspector's session (see turn-inspector/index.js): it owns the unscoped tail window, the per-instance scoped windows, the fetch decisions that page them, the turn/transcript derivations, and the per-turn wire-envelope cache. Module scope like operationDetails — inspection-session memory, not app state. The host only performs the requests it returns and passes the response back.
 const inspectorSession = createInspectorSession()
 
-// The open task-history drawer's memo: its vnode is rebuilt only when the thread, load flags, summary flags, or handlers change, so a now-only tick cannot re-render every Markdown turn in the drawer.
+const TASK_HISTORY_DRAWER_MIN_WIDTH_PX = 320
+// The open task-history drawer's memo: its vnode is rebuilt only when the thread, load flags, summary flags, width, or handlers change, so a now-only tick cannot re-render every Markdown turn in the drawer.
 const taskHistoryDrawerRenderer = createTaskHistoryDrawerRenderer()
+// The operator's chosen drawer width, kept across open/close for the page lifetime. Null means the stylesheet's default.
+let taskHistoryDrawerWidth: number | null = null
 
 // The live-token-stream client (see stream-client.js and docs/reference.md "Live token stream"): module scope like the other session caches, created once by the permanent state-watching subscription and shared with the per-run subscription. State watching keeps the socket open on every screen, so a hidden tab still receives invalidation signals; leaving Watch clears the client's run subscription and it ignores any deltas the server still sends for it, while returning re-subscribes on the same socket. The stream is an enhancement — the client is contained (never throws, shows no error surface).
 let streamClient: StreamClient | null = null
@@ -1602,6 +1610,7 @@ function GotConfig(state: ApplicationState, payload: FetchResultPayload): Action
 		...state,
 		labelResolver: createLabelResolver(body),
 		guildParticipants: participants,
+		modelInfo: modelInfoFromConfig(body),
 		build: buildInfoFromConfig(body),
 	}
 }
@@ -2228,6 +2237,12 @@ function OpenTaskThreadDrawer(state: ApplicationState): ActionReturn {
 	return [{ ...state, taskThreadDrawerOpen: true, tooltip: null }, CancelTooltipDismiss()]
 }
 
+function OpenTaskThreadDrawerAtEntry(entryId: string) {
+	return function OpenTaskThreadDrawerAtEntryForClick(state: ApplicationState): ActionReturn {
+		return [{ ...state, taskThreadDrawerOpen: true, tooltip: null }, CancelTooltipDismiss(), ScrollTaskHistoryEntry(entryId)]
+	}
+}
+
 function CloseTaskThreadDrawer(state: ApplicationState): ApplicationState {
 	if (!state.taskThreadDrawerOpen) return state
 	return { ...state, taskThreadDrawerOpen: false }
@@ -2239,11 +2254,6 @@ function CloseTopmostAppOverlay(state: ApplicationState): ActionReturn {
 	if (overlay === 'question-prompt') return CloseQuestionPrompt(state)
 	if (overlay === 'inspector') return CloseInspectorModal(state)
 	return state
-}
-
-// The latest-human chip always opens the full thread: the latest human event is an answer or note, so it names no still-addressable queue prompt.
-function OpenTaskIdentityLatestHuman(state: ApplicationState): ActionReturn {
-	return OpenTaskThreadDrawer(state)
 }
 
 function SelectRun(state: ApplicationState, runId: string): ActionReturn {
@@ -3012,6 +3022,61 @@ function CancelTooltipDismiss(): NullPayloadEffect {
 	return [runCancelTooltipDismiss, null]
 }
 
+// The drawer opens from the header's task fields, so the operator expects the clicked turn itself, not the top of the history. The effect hops animation frames because hyperapp queues the render before effects run, and it retries briefly in case the drawer mounts a frame later.
+function runScrollTaskHistoryEntry(_dispatch: Dispatch, entryId: string): void {
+	let attempts = 0
+	const scroll = (): void => {
+		const target = document.getElementById(`task-history-entry-${entryId}`)
+		if (target !== null) {
+			target.scrollIntoView({ block: 'center' })
+			return
+		}
+		if (attempts++ >= 2) return
+		requestAnimationFrame(scroll)
+	}
+	requestAnimationFrame(scroll)
+}
+
+function ScrollTaskHistoryEntry(entryId: string): TaskHistoryScrollEffect {
+	return [runScrollTaskHistoryEntry, entryId]
+}
+
+// The drawer is right-anchored, so dragging its left edge left widens it. The width is applied directly during the drag for smoothness and mirrored into the module-scope width so a later thread refresh re-renders at the same size.
+function runResizeTaskHistoryDrawer(_dispatch: Dispatch, event: PointerEvent): void {
+	const handle = event.target
+	if (!(handle instanceof HTMLElement)) return
+	const drawer = handle.closest('.task-history-drawer')
+	if (!(drawer instanceof HTMLElement)) return
+	const startWidth = drawer.getBoundingClientRect().width
+	const startX = event.clientX
+	const previousUserSelect = document.body.style.userSelect
+	document.body.style.userSelect = 'none'
+	const onMove = (moveEvent: PointerEvent): void => {
+		const width = Math.max(TASK_HISTORY_DRAWER_MIN_WIDTH_PX, Math.min(window.innerWidth, startWidth + startX - moveEvent.clientX))
+		drawer.style.width = `${width}px`
+		taskHistoryDrawerWidth = width
+	}
+	const onEnd = (): void => {
+		document.body.style.userSelect = previousUserSelect
+		window.removeEventListener('pointermove', onMove)
+		window.removeEventListener('pointerup', onEnd)
+		window.removeEventListener('pointercancel', onEnd)
+	}
+	window.addEventListener('pointermove', onMove)
+	window.addEventListener('pointerup', onEnd)
+	window.addEventListener('pointercancel', onEnd)
+}
+
+function ResizeTaskHistoryDrawer(event: PointerEvent): TaskHistoryResizeEffect {
+	return [runResizeTaskHistoryDrawer, event]
+}
+
+function StartTaskHistoryResize(state: ApplicationState, event: PointerEvent): ActionReturn {
+	if (event.button !== 0) return state
+	event.preventDefault()
+	return [state, ResizeTaskHistoryDrawer(event)]
+}
+
 // Dispatched by the grace timer. A no-op when the tooltip is already cleared (e.g. the pointer moved to another node and switched, or a modal open cleared it) so a stale timer firing causes no harm.
 function ClearTooltip(state: ApplicationState): ApplicationState {
 	return state.tooltip === null ? state : { ...state, tooltip: null }
@@ -3317,6 +3382,12 @@ function ViewedRunLabel(state: ApplicationState): Vnode | null {
 	])
 }
 
+// The selected model and its provider base URL: ambient deployment context, so it rides the top bar at the same faint weight as the build stamp and is present on every screen.
+function ModelLabel(model: ModelInfo | null): Vnode | null {
+	if (model === null) return null
+	return h('span', { class: 'topbar-model', title: `Model ${model.name} at ${model.apiBase}` }, `${model.name} · ${model.apiBase}`)
+}
+
 // The serving image's build identifier, the least urgent thing in the bar: a faint version stamp (short sha + built date) after the nav. Nothing renders when build info is absent or formats to an empty label — running from source without a baked build-info.json has nothing to stamp.
 function BuildLabel(build: BuildInfo | null): Vnode | null {
 	if (build === null) return null
@@ -3358,6 +3429,7 @@ function TopBar(state: ApplicationState): Vnode {
 				'mute',
 			]),
 		]),
+		ModelLabel(state.modelInfo),
 		BuildLabel(state.build),
 	])
 }
@@ -3974,7 +4046,7 @@ function TaskIdentityHeaderForRun(state: ApplicationState): Vnode {
 		summaryRequestPending: state.taskThreadSummaryPending,
 		summaryRequestFailed: state.taskThreadSummaryRequestFailed,
 	})
-	return TaskIdentityHeader(h, { descriptor, onOpenHistory: OpenTaskThreadDrawer, onLatestHuman: OpenTaskIdentityLatestHuman, historyEnabled: state.selectedRunId !== null && state.selectedRunId !== '' })
+	return TaskIdentityHeader(h, { descriptor, onOpenHistory: OpenTaskThreadDrawer, onOpenEntry: OpenTaskThreadDrawerAtEntry, renderMarkdown, historyEnabled: state.selectedRunId !== null && state.selectedRunId !== '' })
 }
 
 function TaskHistoryDrawerForState(state: ApplicationState): Vnode | null {
@@ -3994,6 +4066,8 @@ function TaskHistoryDrawerForState(state: ApplicationState): Vnode | null {
 		onLoadOlder: LoadOlderTaskThread,
 		summaryRequestPending: state.taskThreadSummaryPending,
 		summaryRequestFailed: state.taskThreadSummaryRequestFailed,
+		width: taskHistoryDrawerWidth,
+		onResizeStart: StartTaskHistoryResize,
 	})
 }
 
@@ -4355,7 +4429,7 @@ function isApplicationState(value: unknown): value is ApplicationState {
 		'queueItems', 'justSubmittedItemId', 'pendingAddSelectionId', 'editingItemId', 'draggingItemId', 'queueAnswerPendingId', 'queueTerminatePendingId', 'queueDeferPendingId', 'queueActionNotice', 'pendingResumeItemId',
 		'serverAvailable', 'versions', 'justSubmittedRunId', 'createSending', 'muted', 'shownQuestionIds', 'firstQuestionsPoll', 'pendingAnswerId',
 		'runEffort', 'savingEffort', 'runInvolvement', 'savingInvolvement', 'runLogLevel', 'savingLogLevel',
-		'flowModel', 'previousFlowModel', 'flowFeed', 'runListFeed', 'runListLoaded', 'queueLoaded', 'labelResolver', 'guildParticipants', 'build',
+		'flowModel', 'previousFlowModel', 'flowFeed', 'runListFeed', 'runListLoaded', 'queueLoaded', 'labelResolver', 'guildParticipants', 'modelInfo', 'build',
 		'flowTier', 'flowViewMode', 'sequenceRolesOnly', 'screen', 'pageVisible', 'flowRefreshPending', 'expandedRowIds', 'composeTask', 'continuation',
 		'resumingRunId', 'resumeSending', 'resumeNotice',
 		'questionPromptOpenKey', 'questionPromptSuppressedKeys', 'questionAnswerKey', 'questionAnswerText', 'resultModalOpen', 'resultShownForRun', 'suspendedModalOpen', 'suspendedActionNotice', 'suspendedDiagnosticsOpen', 'suspendedDiagnosticsLoad', 'suspendedDiagnosticsRequestToken', 'resumeRunPendingId', 'pauseRequestPendingRunId', 'pauseRequestNotice', 'resultLoad', 'interruptModalOpen',
@@ -4416,6 +4490,7 @@ app({
 			queueLoaded: false,
 			labelResolver: null,
 			guildParticipants: [],
+			modelInfo: null,
 			build: null,
 			flowTier: DEFAULT_FLOW_TIER,
 			flowViewMode: 'flow',

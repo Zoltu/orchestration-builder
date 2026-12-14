@@ -211,14 +211,21 @@ describe('deriveTaskIdentityHeader', () => {
 		expect(absent.involvement).toBeNull()
 	})
 
-	test('builds the latest-human chip from a human answer', () => {
-		const latestEntry = entry({ id: 'answer-1', kind: 'answer', actor: 'human', label: 'Answer', text: 'Use PostgreSQL' })
-		const descriptor = deriveHeader({
-			thread: thread({ latestHumanEvent: { entryId: 'answer-1', kind: 'answer', label: 'Answer', text: 'Use PostgreSQL', timestamp: latestEntry.timestamp, runId: 'run-1' } }, { entries: [latestEntry] }),
+	test('builds feedback from a human answer but not from the current task', () => {
+		const answer = entry({ id: 'answer-1', kind: 'answer', actor: 'human', label: 'Answer', text: 'Use PostgreSQL' })
+		const answered = deriveHeader({
+			thread: thread({ latestHumanEvent: { entryId: 'answer-1', kind: 'answer', label: 'Answer', text: 'Use PostgreSQL', timestamp: answer.timestamp, runId: 'run-1' } }, { entries: [answer] }),
 			fallback,
 			summaryRequestPending: false, summaryRequestFailed: false,
 		})
-		expect(descriptor.latestHuman).toEqual({ entryId: 'answer-1', label: 'Answer', text: 'Use PostgreSQL' })
+		expect(answered.feedback).toEqual({ entryId: 'answer-1', text: 'Use PostgreSQL' })
+		const task = entry({ id: 'task:run-1', kind: 'task', actor: 'human', label: 'Follow-up', text: 'Fix the parser' })
+		const followUpOnly = deriveHeader({
+			thread: thread({ latestHumanEvent: { entryId: task.id, kind: 'task', label: 'Follow-up', text: task.text, timestamp: task.timestamp, runId: 'run-1' } }, { entries: [task] }),
+			fallback,
+			summaryRequestPending: false, summaryRequestFailed: false,
+		})
+		expect(followUpOnly.feedback).toBeNull()
 	})
 
 	test('marks the summary pending while the trigger or the server reports pending', () => {
@@ -229,14 +236,15 @@ describe('deriveTaskIdentityHeader', () => {
 })
 
 describe('TaskIdentityHeader', () => {
-	test('renders the title, tasks, lineage chips, latest-human chip, and Tasks history button as text', () => {
+	test('renders the title, tasks, lineage chips, feedback, and Tasks history button as text', () => {
 		const latestEntry = entry({ id: 'a-entry', kind: 'answer', actor: 'human', label: 'Answer', text: 'Use PostgreSQL' })
 		const data = thread({ latestHumanEvent: { entryId: 'a-entry', kind: 'answer', label: 'Answer', text: 'Use PostgreSQL', timestamp: latestEntry.timestamp, runId: 'run-1' } }, { entries: [latestEntry] })
 		const descriptor = deriveHeader({ thread: data, fallback, effort: 'thorough', involvement: 'collaborative', summaryRequestPending: false, summaryRequestFailed: false })
-		const view = TaskIdentityHeader(fakeH, { descriptor, onOpenHistory: 'history', onLatestHuman: 'latest' })
+		const view = TaskIdentityHeader(fakeH, { descriptor, onOpenHistory: 'history' })
 		const text = allText(view)
 		expect(text).toContain('Fix the parser')
 		expect(text).toContain('Current task')
+		expect(text).toContain('Feedback')
 		expect(text).toContain('0 continuations')
 		expect(text).toContain('0 resumes')
 		expect(text).toContain('Use PostgreSQL')
@@ -246,8 +254,36 @@ describe('TaskIdentityHeader', () => {
 		expect(badges.map((badge) => badge.props.title)).toEqual(['The slowest, most meticulous pass. Best for large or important projects.', 'Checks in with you as it goes.'])
 		const buttons = allByTag(view, 'button')
 		expect(buttons.some((button) => button.props.class === 'task-identity-history-button')).toBe(true)
-		const latest = buttons.find((button) => button.props.class === 'task-identity-human-chip')
-		expect(latest === undefined ? null : latest.props.onclick).toBe('latest')
+		const feedback = buttons.find((button) => button.props.class === 'task-identity-task' && button.props['data-entry-id'] === 'a-entry')
+		expect(feedback === undefined ? null : feedback.props.onclick).toBe('history')
+	})
+
+	test('links each task line to its task entry and renders its prose as Markdown', () => {
+		const originalEntry = entry({ id: 'task:run-root', runId: 'run-root', label: 'Initial task', text: '# Original\n\n**first**' })
+		const currentEntry = entry({ id: 'task:run-1', runId: 'run-1', label: 'Follow-up', text: '## Current\n\n- item' })
+		const latestEntry = entry({ id: 'answer-1', kind: 'answer', actor: 'human', label: 'Answer', text: '**Use** PostgreSQL' })
+		const data = thread({
+			currentTask: { runId: 'run-1', text: currentEntry.text, at: currentEntry.timestamp, source: 'meta' },
+			originalTask: { runId: 'run-root', text: originalEntry.text, at: originalEntry.timestamp, source: 'meta' },
+			latestHumanEvent: { entryId: latestEntry.id, kind: 'answer', label: 'Answer', text: 'collapsed', timestamp: latestEntry.timestamp, runId: 'run-1' },
+		}, { entries: [originalEntry, currentEntry, latestEntry] })
+		const descriptor = deriveHeader({ thread: data, fallback, summaryRequestPending: false, summaryRequestFailed: false })
+		expect(descriptor.currentTaskEntryId).toBe('task:run-1')
+		expect(descriptor.originalTaskEntryId).toBe('task:run-root')
+		expect(descriptor.feedback?.text).toBe('**Use** PostgreSQL')
+		const opened: string[] = []
+		const view = TaskIdentityHeader(fakeH, {
+			descriptor,
+			onOpenHistory: 'history',
+			onOpenEntry: (entryId) => { opened.push(entryId); return `open:${entryId}` },
+			renderMarkdown: (text) => fakeH('markdown', {}, text),
+		})
+		const buttons = allByTag(view, 'button')
+		expect(buttons.find((button) => button.props['data-entry-id'] === 'task:run-1')?.props.onclick).toBe('open:task:run-1')
+		expect(buttons.find((button) => button.props['data-entry-id'] === 'task:run-root')?.props.onclick).toBe('open:task:run-root')
+		expect(buttons.find((button) => button.props['data-entry-id'] === 'answer-1')?.props.onclick).toBe('open:answer-1')
+		expect(opened).toEqual(['task:run-root', 'task:run-1', 'answer-1'])
+		expect(allByTag(view, 'markdown').map(allText)).toEqual([originalEntry.text, currentEntry.text, latestEntry.text])
 	})
 
 	test('renders the selected run levels while the thread is still loading', () => {

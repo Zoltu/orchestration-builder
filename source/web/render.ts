@@ -178,7 +178,7 @@ export function renderPendingQuestions(questions: PendingQuestion[]): ApiQuestio
 }
 
 export interface GuildConfigView {
-	model: { name: string; contextWindow: number }
+	model: { name: string; apiBase: string; contextWindow: number }
 	executor: ExecutorConfig
 	entryRole: string
 	roles: Record<string, { tools: string[]; label?: HumanFacingText; description?: HumanFacingText; workingLabel?: HumanFacingText }>
@@ -208,7 +208,7 @@ export function renderConfig(config: GuildConfig, deployment: DeploymentConfig, 
 		}
 	}
 	const view: GuildConfigView = {
-		model: { name: deployment.model.name, contextWindow: deployment.model.contextWindow },
+		model: { name: deployment.model.name, apiBase: deployment.model.apiBase, contextWindow: deployment.model.contextWindow },
 		executor: deployment.executor,
 		entryRole: config.entryRole,
 		roles,
