@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { planSameRunView } from './run-selection.js'
+import { planSameRunView, shouldReengageSettledSelection } from './run-selection.js'
 
 describe('planSameRunView', () => {
 	test('reactivates a run whose summary is non-terminal', () => {
@@ -30,5 +30,29 @@ describe('planSameRunView', () => {
 	test('shows the held view when its status matches a terminal summary', () => {
 		expect(planSameRunView({ summaryStatus: 'success', currentStatus: 'success', heldViewStatus: 'success' })).toBe('show')
 		expect(planSameRunView({ summaryStatus: 'interrupted', currentStatus: 'interrupted', heldViewStatus: 'interrupted' })).toBe('show')
+	})
+})
+
+describe('shouldReengageSettledSelection', () => {
+	test('re-arms a settled selection when the run list reports it live again', () => {
+		expect(shouldReengageSettledSelection({ summaryStatus: 'running', currentStatus: 'suspended', heldViewStatus: 'suspended' })).toBe(true)
+		expect(shouldReengageSettledSelection({ summaryStatus: 'running', currentStatus: 'success', heldViewStatus: 'success' })).toBe(true)
+		expect(shouldReengageSettledSelection({ summaryStatus: 'unknown', currentStatus: 'error', heldViewStatus: 'error' })).toBe(true)
+	})
+
+	test('refreshes a settled selection when the run list reports a different settled outcome', () => {
+		expect(shouldReengageSettledSelection({ summaryStatus: 'interrupted', currentStatus: 'suspended', heldViewStatus: 'suspended' })).toBe(true)
+		expect(shouldReengageSettledSelection({ summaryStatus: 'suspended', currentStatus: 'suspended', heldViewStatus: null })).toBe(true)
+	})
+
+	test('leaves an already-matching settled selection alone', () => {
+		expect(shouldReengageSettledSelection({ summaryStatus: 'suspended', currentStatus: 'suspended', heldViewStatus: 'suspended' })).toBe(false)
+		expect(shouldReengageSettledSelection({ summaryStatus: 'success', currentStatus: 'success', heldViewStatus: 'success' })).toBe(false)
+	})
+
+	test('does not act while the selected run is still being polled', () => {
+		expect(shouldReengageSettledSelection({ summaryStatus: 'suspended', currentStatus: 'running', heldViewStatus: 'running' })).toBe(false)
+		expect(shouldReengageSettledSelection({ summaryStatus: 'running', currentStatus: null, heldViewStatus: null })).toBe(false)
+		expect(shouldReengageSettledSelection({ summaryStatus: 'running', currentStatus: 'unknown', heldViewStatus: 'unknown' })).toBe(false)
 	})
 })

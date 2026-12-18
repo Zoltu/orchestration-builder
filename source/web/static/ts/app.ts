@@ -15,7 +15,7 @@ import { isLiveStatus, isSettledForPolling, isSuspendedStatus, isTerminalStatus,
 import { derivePauseTargetRunId, deriveRunPauseKind, deriveRunSuspendedStatusLabel, deriveSuspendedStatusLabel, pauseFailureCopy, resolvePausePendingRunId } from './run-pause.js'
 import { suspensionNeedsAttention } from './suspension-status.js'
 import type { RunPauseKind } from './run-pause.js'
-import { planSameRunView } from './run-selection.js'
+import { planSameRunView, shouldReengageSettledSelection } from './run-selection.js'
 import { deriveFaviconState, faviconHref } from './favicon.js'
 import { createTooltipDismiss, deriveTooltipDescriptor, isInFlightAskHuman, resolveInspectorScope, resolveTooltipTarget } from './inspector.js'
 import { operationIdsForTooltipDetails, tooltipStyle, Tooltip } from './tooltip.js'
@@ -1009,6 +1009,15 @@ function GotRunList(state: ApplicationState, payload: FetchResultPayload): Actio
 				nextState.selectedRunStatus = selectedSummary.status
 				// A pause or terminal outcome ends the in-flight turn the stream was showing; the server's log remains authoritative.
 				if (isSettledForPolling(selectedSummary.status)) nextState.livePartial = null
+			}
+		}
+		// A selected run whose held status is settled has no per-run poll or stream, so a run-list status change (provider auto-resume, a resume from another tab, or termination elsewhere) would otherwise leave the flow frozen on the stale settled view. Re-arm the same run with an immediate fresh poll instead of requiring a reload.
+		if (nextState.screen === 'watch' && selectedRunId !== null) {
+			const selectedSummary = result.summaries.find((summary) => summary.runId === selectedRunId)
+			const heldViewStatus = nextState.selectedRunView !== null && nextState.selectedRunView.runId === selectedRunId ? nextState.selectedRunView.status : null
+			if (selectedSummary !== undefined && shouldReengageSettledSelection({ summaryStatus: selectedSummary.status, currentStatus: nextState.selectedRunStatus, heldViewStatus })) {
+				const [reengagedState, reengageEffects] = splitActionResult(refreshSelectedRunView(nextState, selectedRunId))
+				return [reengagedState, UpdateFavicon(reengagedState), ...reengageEffects]
 			}
 		}
 		const prompted = autoOpenQuestionPrompt(nextState)
@@ -2256,6 +2265,15 @@ function CloseTopmostAppOverlay(state: ApplicationState): ActionReturn {
 	return state
 }
 
+// Resets the selected run's held detail and immediately refetches its run view and flow. Used whenever the run list proves the held view stale while the per-run poll is off — selecting the same run that resumed in place, or a run-list poll reporting that a settled selected run changed state — so the per-run poll and stream re-arm without waiting for a reload.
+function refreshSelectedRunView(state: ApplicationState, runId: string): ActionReturn {
+	inspectorSession.close()
+	const refreshed = switchRunView(state, runId, null)
+	const [pollState, pollEffects] = splitActionResult(PollSelectedRun(refreshed))
+	const [threadState, threadEffects] = splitActionResult(FetchTaskThread(runId)(pollState))
+	return [autoOpenQuestionPrompt(threadState), ...pollEffects, ...threadEffects, SyncSequenceFollower(), SyncInspectorFollower()]
+}
+
 function SelectRun(state: ApplicationState, runId: string): ActionReturn {
 	if (runId === state.selectedRunId) {
 		// A run can resume in place without this tab answering the question (another tab, the API, or an error-or-suspended resume). The run list then reports it non-terminal while the selected view still holds the old terminal status, which keeps the per-run poll and stream disabled; re-arm the same-id view so the operator can recover without switching runs or reloading.
@@ -2268,13 +2286,7 @@ function SelectRun(state: ApplicationState, runId: string): ActionReturn {
 			})
 			if (plan === 'reactivate') return ReactivateRunForAnswer(state, runId)
 			// The per-run poll is off-duty off the watch screen, so a terminal summary can arrive while the held view or status is stale or absent. The first-read status is both pollable and unable to fabricate a completion transition, and the immediate poll avoids leaving the placeholder up for a full interval.
-			if (plan === 'refresh') {
-				inspectorSession.close()
-				const refreshed = switchRunView(state, runId, null)
-				const [pollState, effects] = splitActionResult(PollSelectedRun(refreshed))
-				const [threadState, threadEffects] = splitActionResult(FetchTaskThread(runId)(pollState))
-				return [autoOpenQuestionPrompt(threadState), ...effects, ...threadEffects, SyncSequenceFollower(), SyncInspectorFollower()]
-			}
+			if (plan === 'refresh') return refreshSelectedRunView(state, runId)
 		}
 		const prompted = autoOpenQuestionPrompt({ ...state, screen: 'watch' })
 		const [threadState, threadEffects] = splitActionResult(FetchTaskThread(runId)(prompted))
@@ -2905,8 +2917,13 @@ function CloseResultModal(state: ApplicationState): ApplicationState {
 	return { ...state, resultModalOpen: false, resultLoad: null }
 }
 
-// The pause card is a separate surface from the result modal: a suspended run has no result descriptor, so its CTA opens this card instead. Opening it covers the run view and clears the inspector like the other overlays.
+// The pause card is a separate surface from the result modal: a suspended run has no result descriptor, so its CTA opens this card instead. Opening it covers the run view and clears the inspector like the other overlays. If the flow CTA outlived the held run view and summary sources (the run changed state between polls, e.g. auto-resumed), opening the card would render nothing, so refresh the selected run instead.
 function OpenSuspendedModal(state: ApplicationState): ActionReturn {
+	const selectedRunId = state.selectedRunId
+	if (selectedRunId !== null && selectedRunId !== '') {
+		const source = selectResultSource(selectedRunId, state.selectedRunView, state.summaries)
+		if (source === null || deriveSuspendedCard(source.value) === undefined) return refreshSelectedRunView(state, selectedRunId)
+	}
 	return [{ ...state, suspendedModalOpen: true, suspendedDiagnosticsOpen: false, suspendedDiagnosticsLoad: null, resultModalOpen: false, resultLoad: null, suspendedActionNotice: null, tooltip: null }, CancelTooltipDismiss()]
 }
 
