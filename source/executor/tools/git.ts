@@ -1,7 +1,7 @@
 import * as path from 'node:path'
 import { createToolError } from '../errors.js'
 import type { RunBaseTracker } from '../base-state.js'
-import { EMPTY_TREE_HASH, gitPrefix } from '../git-primitives.js'
+import { EMPTY_TREE_HASH_ARGS, gitPrefix } from '../git-primitives.js'
 import type { ToolHandler } from './tool-dispatch.js'
 import type { ToolResult } from '../types.js'
 import { optionalPositiveInt } from './shared.js'
@@ -75,8 +75,19 @@ function buildUntrackedDiffArgv(path: string): readonly string[] {
 	return [...gitPrefix(), 'diff', '--no-ext-diff', '--no-textconv', '--no-index', '--', '/dev/null', path]
 }
 
-function buildInitArgv(): readonly string[] {
-	return [...gitPrefix(), 'init']
+function buildInitArgv(createNewRepository: boolean): readonly string[] {
+	const argv = [...gitPrefix(), 'init']
+	if (createNewRepository) argv.push('--object-format=sha256')
+	return argv
+}
+
+// A repository's hash algorithm is fixed at creation and git refuses to reinitialize one with a different algorithm. An empty prefix with a zero exit means the workspace root is already the top of its own repository, so init must keep that format; a non-zero exit (no repository) or a non-empty prefix (a repository above the workspace, where init creates a nested one) means a fresh repository is about to be created.
+function buildShowPrefixArgv(): readonly string[] {
+	return [...gitPrefix(), 'rev-parse', '--show-prefix']
+}
+
+function buildEmptyTreeHashArgv(): readonly string[] {
+	return [...gitPrefix(), ...EMPTY_TREE_HASH_ARGS]
 }
 
 function buildAddAllArgv(): readonly string[] {
@@ -275,7 +286,11 @@ export function createGitTools(config: GitToolsConfig): Record<string, ToolHandl
 	const gitInit: ToolHandler = async (args) => {
 		const timeout = resolveToolTimeoutSeconds(args, defaultTimeoutSeconds)
 		if (!timeout.ok) return timeout.error
-		const outcome = await runRequiringSuccess(buildInitArgv(), 'init', timeout.timeoutSeconds)
+		const prefix = await runCommand(buildShowPrefixArgv(), timeout.timeoutSeconds)
+		if (!prefix.ok) return prefix.error
+		if (prefix.data.exitCode === null) return signalTerminationError('rev-parse')
+		const createsNewRepository = prefix.data.exitCode !== 0 || prefix.data.stdout.trim() !== ''
+		const outcome = await runRequiringSuccess(buildInitArgv(createsNewRepository), 'init', timeout.timeoutSeconds)
 		if (!outcome.ok) return outcome.error
 		// A fresh init has no exclude entry yet because the startup exclusion ran before `.git` existed, so it must be re-ensured or the next `git add -A` would commit run bookkeeping.
 		config.ensureOrchestrationExcluded()
@@ -311,14 +326,18 @@ export function createGitTools(config: GitToolsConfig): Record<string, ToolHandl
 		return { kind: 'success', data: outcome.data }
 	}
 
-	// The comparison ref for git_uncommitted_changes: HEAD when it resolves, the empty tree when the repository has no commits yet, or null when the workspace is not a git repository at all. It is resolved per call rather than read from the base tracker because git may be initialized mid-run, after the base was recorded.
+	// The comparison ref for git_uncommitted_changes: HEAD when it resolves, the repository's empty tree when HEAD is unborn, or null when the workspace is not a git repository at all. It is resolved per call rather than read from the base tracker because git may be initialized mid-run, after the base was recorded.
 	async function resolveUncommittedRef(timeoutSeconds: number): Promise<string | null> {
 		const probe = await runCommand(buildInsideWorkTreeArgv(), timeoutSeconds)
 		if (!probe.ok) return null
 		if (probe.data.exitCode !== 0 || probe.data.stdout.trim() !== 'true') return null
 		const head = await runCommand(buildResolveCommitArgv('HEAD'), timeoutSeconds)
-		if (!head.ok || head.data.exitCode !== 0 || head.data.stdout.trim() === '') return EMPTY_TREE_HASH
-		return 'HEAD'
+		if (!head.ok) return null
+		if (head.data.exitCode === 0 && head.data.stdout.trim() !== '') return 'HEAD'
+		const emptyTree = await runCommand(buildEmptyTreeHashArgv(), timeoutSeconds)
+		if (!emptyTree.ok || emptyTree.data.exitCode !== 0) return null
+		const emptyTreeHash = emptyTree.data.stdout.trim()
+		return emptyTreeHash === '' ? null : emptyTreeHash
 	}
 
 	// The untracked files a diff cannot see, filtered through the same workspace-relative guard the pathspecs use. A failed listing degrades to none rather than failing the whole tool.

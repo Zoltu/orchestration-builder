@@ -1,6 +1,6 @@
 {
 	"name": "git_init",
-	"description": "Initialize a git repository in the workspace root if one is not already present. Safe to call when a repository already exists.",
+	"description": "Initialize a git repository in the workspace root if one is not already present, using sha256 for a new repository. Safe to call when a repository already exists; an existing repository keeps its object format.",
 	"humanLabel": {
 		"detailed": ["Git Init"],
 		"friendly": ["Init Repo"],

@@ -5,7 +5,6 @@ import { createCheckpointRecorder, entryFrameLogLevel, type ClarificationAnswerD
 import { createContextPressureTracker } from './context/index.js'
 import type { RunBaseTracker } from './base-state.js'
 import { clarificationAnswerNote, createRunParkTracker, type ParkedAnswer, type ParkedAsk } from './park-state.js'
-import { EMPTY_TREE_HASH } from './git-primitives.js'
 import { formatWorkspaceGitNotice, type ReadWorkspaceGitState } from './git-state.js'
 import { runRole } from './engine.js'
 import { logEvent, type EngineContext, type EngineDependencies } from './engine-state.js'
@@ -150,11 +149,11 @@ export async function runExecutor(deps: ExecutorDependencies, options: RunOption
 	// Write a running meta before the entry role begins so the UI can show the task, run id, and start time while the run is in progress, rather than only after completion. It is overwritten with the terminal meta below.
 	deps.writeMeta(composeRunMeta(options, startTime, 'running'))
 	const engineDeps = buildEngineDependencies(deps, { runId: options.runId, startTime, registryCounter: 0, continuesFrom: options.continuation?.runId, queueTracked: options.queueTracked })
-	// The workspace's git state is read once, before the entry role's history is built: it records the default base (HEAD, or the empty tree when HEAD is unborn) and supplies the entry role's git notice. A workspace with no repository simply records no base and injects no notice.
+	// The workspace's git state is read once, before the entry role's history is built: it records the default base (HEAD, or the repository's empty tree when HEAD is unborn) and supplies the entry role's git notice. A workspace with no repository simply records no base and injects no notice.
 	const gitState = await deps.readWorkspaceGitState()
 	if (gitState.isRepository) {
 		if (deps.baseTracker.baseHash === undefined) {
-			const initialBase = gitState.unbornHead ? EMPTY_TREE_HASH : gitState.headHash
+			const initialBase = gitState.unbornHead ? gitState.emptyTreeHash : gitState.headHash
 			if (initialBase !== undefined) deps.baseTracker.baseHash = initialBase
 		}
 		if (gitState.uncommittedPaths.length > 0) {

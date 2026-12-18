@@ -103,8 +103,6 @@ export type { RunBaseTracker } from './base-state.js'
 export { createReadWorkspaceGitState, formatWorkspaceGitNotice } from './git-state.js'
 export type { ReadWorkspaceGitState, ReadWorkspaceGitStateConfig, WorkspaceGitState } from './git-state.js'
 
-export { EMPTY_TREE_HASH } from './git-primitives.js'
-
 export { createBunSubprocessRunner } from './bun-subprocess.js'
 export type { SubprocessRunner } from './subprocess.js'
 

@@ -1,11 +1,13 @@
 import * as path from 'node:path'
-import { gitPrefix } from './git-primitives.js'
+import { EMPTY_TREE_HASH_ARGS, gitPrefix } from './git-primitives.js'
 import type { SubprocessRunner } from './subprocess.js'
 
 export interface WorkspaceGitState {
 	isRepository: boolean
 	unbornHead: boolean
 	headHash?: string
+	// The empty tree object id for this repository's object format, present when HEAD is unborn because it is the comparison base for the run's first changes. It cannot be a fixed constant: sha1 and sha256 repositories hash the empty tree differently.
+	emptyTreeHash?: string
 	uncommittedPaths: string[]
 }
 
@@ -33,7 +35,7 @@ function parsePorcelainPaths(stdout: string): string[] {
 	return paths
 }
 
-// Reads the workspace's git state once at run start: whether a repository exists, whether its HEAD is unborn, the HEAD hash when it resolves, and the changed paths. Every failure mode (no repository, git absent, a failed command) is a value, never a throw — the notice it feeds is advisory.
+// Reads the workspace's git state once at run start: whether a repository exists, whether its HEAD is unborn, the HEAD hash when it resolves, the empty tree hash for an unborn HEAD, and the changed paths. Every failure mode (no repository, git absent, a failed command) is a value, never a throw — the notice it feeds is advisory.
 export function createReadWorkspaceGitState(config: ReadWorkspaceGitStateConfig): ReadWorkspaceGitState {
 	const resolvedRoot = path.resolve(config.workspaceRoot)
 	const runner = config.runner
@@ -54,12 +56,19 @@ export function createReadWorkspaceGitState(config: ReadWorkspaceGitStateConfig)
 		}
 		const head = await runGit(['rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'])
 		const headHash = head !== null && head.exitCode === 0 ? head.stdout.trim() : ''
+		let emptyTreeHash: string | undefined
+		if (headHash === '') {
+			const emptyTree = await runGit(EMPTY_TREE_HASH_ARGS)
+			const resolvedEmptyTreeHash = emptyTree !== null && emptyTree.exitCode === 0 ? emptyTree.stdout.trim() : ''
+			if (resolvedEmptyTreeHash !== '') emptyTreeHash = resolvedEmptyTreeHash
+		}
 		const status = await runGit(['status', '--porcelain=v1'])
 		const uncommittedPaths = status !== null && status.exitCode === 0 ? parsePorcelainPaths(status.stdout) : []
 		return {
 			isRepository: true,
 			unbornHead: headHash === '',
 			...(headHash !== '' ? { headHash } : {}),
+			...(emptyTreeHash !== undefined ? { emptyTreeHash } : {}),
 			uncommittedPaths,
 		}
 	}

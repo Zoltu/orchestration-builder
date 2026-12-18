@@ -30,10 +30,12 @@ describe('createReadWorkspaceGitState', () => {
 		expect(runner.calls[2]?.command).toEqual([...EXPECTED_PREFIX, 'status', '--porcelain=v1'])
 	})
 
-	test('marks an unborn HEAD and takes the rename destination', async () => {
+	test('marks an unborn HEAD, takes the rename destination, and resolves the empty tree', async () => {
+		const emptyTreeHash = 'e'.repeat(64)
 		const runner = makeScriptedRunner([
 			{ exitCode: 0, stdout: 'true\n' },
 			{ exitCode: 128, stderr: 'fatal: Needed a single revision' },
+			{ exitCode: 0, stdout: `${emptyTreeHash}\n` },
 			{ exitCode: 0, stdout: 'R  old.ts -> new.ts\n' },
 		])
 		const read = createReadWorkspaceGitState({ workspaceRoot: WORKSPACE, runner })
@@ -41,7 +43,23 @@ describe('createReadWorkspaceGitState', () => {
 		expect(state.isRepository).toBe(true)
 		expect(state.unbornHead).toBe(true)
 		expect(state.headHash).toBeUndefined()
+		expect(state.emptyTreeHash).toBe(emptyTreeHash)
 		expect(state.uncommittedPaths).toEqual(['new.ts'])
+		expect(runner.calls[2]?.command).toEqual([...EXPECTED_PREFIX, 'hash-object', '-t', 'tree', '/dev/null'])
+		expect(runner.calls[3]?.command).toEqual([...EXPECTED_PREFIX, 'status', '--porcelain=v1'])
+	})
+
+	test('omits the empty tree hash when it cannot be resolved', async () => {
+		const runner = makeScriptedRunner([
+			{ exitCode: 0, stdout: 'true\n' },
+			{ exitCode: 128, stderr: 'fatal: Needed a single revision' },
+			{ exitCode: 128, stderr: 'fatal: not a git repository' },
+			{ exitCode: 0, stdout: '' },
+		])
+		const read = createReadWorkspaceGitState({ workspaceRoot: WORKSPACE, runner })
+		const state = await read()
+		expect(state.unbornHead).toBe(true)
+		expect(state.emptyTreeHash).toBeUndefined()
 	})
 
 	test('degrades to a non-repository state when the runner rejects', async () => {

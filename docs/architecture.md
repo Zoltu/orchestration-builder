@@ -63,7 +63,7 @@ There is no per-step review; one pass keeps review cost proportional to the run 
 Separately from those lenses, non-code deliverables — reports, briefs, and instructions — are verified by the `verifier` against their evidence rather than reviewed for code structure.
 
 The orchestrator commits after every meaningful unit of work, not only after review.
-The executor records a base commit — HEAD at task start, the git empty tree when HEAD is unborn, and no base when the workspace is not a repository — and the run's reviewers diff against it.
+The executor records a base commit — HEAD at task start, the repository's empty tree when HEAD is unborn, and no base when the workspace is not a repository — and the run's reviewers diff against it.
 Separately, it appends a one-line advisory notice to the entry role's current-context message when a repository exists — a prompt to handle the dirty state when there are uncommitted changes (no HEAD sha), a note that there are no commits when HEAD is unborn, or the short HEAD when the tree is clean — and injects no notice when there is no repository, so a first run creates no current-context message when it has no blocks.
 The orchestrator may move the base with `git_set_base` — a hint, not a requirement, is to advance it after a review round completes — and the base rides the checkpoint so a resumed run keeps it.
 `git_changes_since_base` reads the diff from that base to the working tree, so a consolidated review pass sees exactly what the run has changed so far, and the orchestrator may delegate a commit message to the `change_summarizer` when it wants the message derived from the diff.

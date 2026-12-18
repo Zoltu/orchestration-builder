@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'bun:test'
 import { createGitTools } from './git.ts'
-import { EMPTY_TREE_HASH } from '../git-primitives.ts'
 import { type SubprocessRunner } from '../subprocess.ts'
 import type { ToolHandler } from './tool-dispatch.ts'
 import { createRunBaseTracker, type RunBaseTracker } from '../base-state.ts'
@@ -425,15 +424,18 @@ describe('git_uncommitted_changes', () => {
 		expect(runner.calls[2]?.timeoutMs).toBe(DEFAULT_TIMEOUT_SECONDS * 1000)
 	})
 
-	test('uses the empty tree when HEAD is unborn', async () => {
+	test('uses the repository empty tree when HEAD is unborn', async () => {
+		const emptyTreeHash = 'e'.repeat(64)
 		const runner = makeScriptedRunner([
 			{ exitCode: 0, stdout: 'true\n' },
 			{ exitCode: 128, stderr: 'fatal: Needed a single revision' },
+			{ exitCode: 0, stdout: `${emptyTreeHash}\n` },
 			{ exitCode: 0, stdout: '' },
 		])
 		const tools = makeTools(runner)
 		await tools['git_uncommitted_changes']?.({})
-		expect(runner.calls[2]?.command).toEqual([...EXPECTED_PREFIX, 'diff', '--no-ext-diff', '--no-textconv', '--name-status', EMPTY_TREE_HASH])
+		expect(runner.calls[2]?.command).toEqual([...EXPECTED_PREFIX, 'hash-object', '-t', 'tree', '/dev/null'])
+		expect(runner.calls[3]?.command).toEqual([...EXPECTED_PREFIX, 'diff', '--no-ext-diff', '--no-textconv', '--name-status', emptyTreeHash])
 	})
 
 	test('omits --name-status and forwards pathspecs when includeDiff is set', async () => {
@@ -485,17 +487,45 @@ describe('git_uncommitted_changes', () => {
 })
 
 describe('git_init', () => {
-	test('runs git init with the fixed argv', async () => {
-		const runner = makeScriptedRunner([{ exitCode: 0, stdout: 'Initialized empty Git repository' }])
+	test('creates a new repository with sha256 when the workspace root is not already a repository', async () => {
+		const runner = makeScriptedRunner([
+			{ exitCode: 128, stderr: 'fatal: not a git repository' },
+			{ exitCode: 0, stdout: 'Initialized empty Git repository' },
+		])
 		const tools = makeTools(runner)
 		const result = await tools['git_init']?.({})
 		expect(result?.kind).toBe('success')
-		expect(runner.calls[0]?.command).toEqual([...EXPECTED_PREFIX, 'init'])
-		expect(runner.calls[0]?.cwd).toBe(WORKSPACE)
+		expect(runner.calls[0]?.command).toEqual([...EXPECTED_PREFIX, 'rev-parse', '--show-prefix'])
+		expect(runner.calls[1]?.command).toEqual([...EXPECTED_PREFIX, 'init', '--object-format=sha256'])
+		expect(runner.calls[1]?.cwd).toBe(WORKSPACE)
+	})
+
+	test('keeps an existing repository root on its own object format', async () => {
+		const runner = makeScriptedRunner([
+			{ exitCode: 0, stdout: '\n' },
+			{ exitCode: 0, stdout: 'Reinitialized existing Git repository' },
+		])
+		const tools = makeTools(runner)
+		const result = await tools['git_init']?.({})
+		expect(result?.kind).toBe('success')
+		expect(runner.calls[1]?.command).toEqual([...EXPECTED_PREFIX, 'init'])
+	})
+
+	test('creates a nested sha256 repository when the workspace is inside another repository', async () => {
+		const runner = makeScriptedRunner([
+			{ exitCode: 0, stdout: 'nested/dir/\n' },
+			{ exitCode: 0, stdout: 'Initialized empty Git repository' },
+		])
+		const tools = makeTools(runner)
+		await tools['git_init']?.({})
+		expect(runner.calls[1]?.command).toEqual([...EXPECTED_PREFIX, 'init', '--object-format=sha256'])
 	})
 
 	test('re-ensures the orchestration exclusion exactly once after a successful init', async () => {
-		const runner = makeScriptedRunner([{ exitCode: 0, stdout: 'Initialized empty Git repository' }])
+		const runner = makeScriptedRunner([
+			{ exitCode: 128, stderr: 'fatal: not a git repository' },
+			{ exitCode: 0, stdout: 'Initialized empty Git repository' },
+		])
 		let calls = 0
 		const tools = makeTools(runner, () => { calls += 1 })
 		const result = await tools['git_init']?.({})
@@ -504,12 +534,25 @@ describe('git_init', () => {
 	})
 
 	test('does not re-ensure the orchestration exclusion when init fails', async () => {
-		const runner = makeScriptedRunner([{ exitCode: 128, stderr: 'fatal: cannot init' }])
+		const runner = makeScriptedRunner([
+			{ exitCode: 128, stderr: 'fatal: not a git repository' },
+			{ exitCode: 128, stderr: 'fatal: cannot init' },
+		])
 		let calls = 0
 		const tools = makeTools(runner, () => { calls += 1 })
 		const result = await tools['git_init']?.({})
 		expect(result?.kind).toBe('invalid_arguments')
 		expect(calls).toBe(0)
+	})
+
+	test('does not run init when the prefix probe is unavailable', async () => {
+		const runner = makeScriptedRunner([{ throwMessage: 'ENOENT git' }])
+		let calls = 0
+		const tools = makeTools(runner, () => { calls += 1 })
+		const result = await tools['git_init']?.({})
+		expect(result?.kind).toBe('unavailable')
+		expect(calls).toBe(0)
+		expect(runner.calls).toHaveLength(1)
 	})
 })
 

@@ -3,7 +3,6 @@ import { describe, expect, test } from 'bun:test'
 import type { ContextPolicy, DeploymentConfig, ExecutorConfig, GuildConfig, LogEvent, ResolvedModelConfig, RoleDefinition, RunContinuation, RunMeta, ToolCall, ToolManifest } from './types.js'
 import { isRunCheckpoint, type RunCheckpoint } from './checkpoint.ts'
 import { createRunBaseTracker } from './base-state.ts'
-import { EMPTY_TREE_HASH } from './git-primitives.ts'
 import { resumeExecutor, runExecutor, type ExecutorDependencies } from './executor.ts'
 import { createInterruptQueue } from './interrupts.ts'
 import { createOperatorPauseQueue } from './operator-pause.ts'
@@ -973,17 +972,17 @@ describe('runExecutor', () => {
 		}
 	})
 
-	test('records the empty tree as the base when HEAD is unborn', async () => {
+	test('records the repository empty tree as the base when HEAD is unborn', async () => {
 		const guild = buildLoadedGuild({ main: { systemPrompt: 'p', tools: ['finish'] } }, 'main')
 		const llm = new FakeLlm()
 		llm.responses = [success([{ id: 'f1', type: 'function', function: { name: 'finish', arguments: JSON.stringify({ status: 'success', summary: 'ok' }) } }])]
 		const persistence = makeFakePersistence()
 		const deps = makeDeps(llm, persistence, guild)
-		deps.readWorkspaceGitState = async () => ({ isRepository: true, unbornHead: true, uncommittedPaths: [] })
+		deps.readWorkspaceGitState = async () => ({ isRepository: true, unbornHead: true, emptyTreeHash: 'sha256-empty-tree', uncommittedPaths: [] })
 
 		await runExecutor(deps, { runId: 'r-unborn', guildPath: '/guild', task: 'do it', effort: 'standard', involvement: 'early-engagement' })
 
-		expect(deps.baseTracker.baseHash).toBe(EMPTY_TREE_HASH)
+		expect(deps.baseTracker.baseHash).toBe('sha256-empty-tree')
 	})
 
 	test('a non-repository workspace records no base and injects no notice', async () => {
